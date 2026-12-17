@@ -222,20 +222,36 @@ sealed class AiAgent(IHttpClientFactory factory, McpService mcp, IConfiguration 
     }
 
     public async Task<object> ApproveAsync(string id, CancellationToken ct) {
-        if (!_pending.TryRemove(id, out var pending)) throw new KeyNotFoundException("Approval not found or already used.");
+        if (!_pending.TryGetValue(id, out var pending)) throw new KeyNotFoundException("Approval not found or already used.");
+        // Consume the approval only after the MCP operation itself succeeds.
         var result = await mcp.CallAsync(pending.ToolName, pending.Arguments, ct);
+        _pending.TryRemove(id, out _);
         if (pending.Messages is not null) {
             pending.Messages!.Add(new JsonObject { ["role"] = "tool", ["tool_call_id"] = pending.CallId, ["content"] = ResultText(result) });
-            return await CompatibleTurnAsync(pending.Messages, ct);
+            try { return await CompatibleTurnAsync(pending.Messages, ct); }
+            catch (Exception ex) {
+                // The write/read already completed. Do not report it as failed just because
+                // the model could not produce a follow-up summary or hit a provider limit.
+                return new { answer = "The MCP operation completed successfully. The AI could not generate a follow-up response: " + ex.Message + "\\n\\nMCP result:\\n" + ResultText(result), pending_approval = (object?)null };
+            }
         }
         var output = new JsonObject { ["type"] = "function_call_output", ["call_id"] = pending.CallId, ["output"] = ResultText(result) };
-        return await OpenAiTurnAsync(null, null, pending.ResponseId, new JsonArray(output), ct);
+        try { return await OpenAiTurnAsync(null, null, pending.ResponseId, new JsonArray(output), ct); }
+        catch (Exception ex) {
+            return new { answer = "The MCP operation completed successfully. The AI could not generate a follow-up response: " + ex.Message + "\\n\\nMCP result:\\n" + ResultText(result), pending_approval = (object?)null };
+        }
     }
 
     private string Provider => config["LLM_PROVIDER"] ?? "ollama";
     private bool ReadOnly(McpClientTool tool) {
-        var text = (tool.Name + " " + tool.Description).ToLowerInvariant();
-        // Session/project operations are state-changing and must never be auto-executed.
+        // Classify primarily from the operation name. Descriptions often mention other
+        // capabilities (including writes), which must not turn a status/read tool into a write.
+        var name = tool.Name.ToLowerInvariant();
+        string[] readPrefixes = ["get_","list_","read_","find_","search_","inspect_","query_","describe_","show_","fetch_","check_"];
+        if (readPrefixes.Any(name.StartsWith)) return true;
+        string[] writePrefixes = ["create_","add_","delete_","remove_","update_","write_","set_","assign_","configure_","modify_","rename_","move_","import_","download_","compile_","start_","stop_","reset_","change_","save_","build_","bind_","open_","connect_","attach_","activate_","close_"];
+        if (writePrefixes.Any(name.StartsWith)) return false;
+        var text = (name + " " + tool.Description).ToLowerInvariant();
         string[] writes = ["create","add","delete","remove","update","write","set_","assign","configure","modify","rename","move","import","download","compile","start","stop","reset","change","save","build","bind","open_project","open project","connect","attach","activate","close_project","close project"];
         string[] reads = ["get","list","read","find","search","inspect","query","status","describe","show","fetch"];
         return !writes.Any(text.Contains) && reads.Any(text.Contains);
@@ -303,7 +319,11 @@ sealed class AiAgent(IHttpClientFactory factory, McpService mcp, IConfiguration 
                         ["parameters"]=CompactSchema(JsonNode.Parse(tool.JsonSchema.GetRawText()))
                     }
                 });
-                var body = new JsonObject { ["model"]=model.Model, ["messages"]=messages.DeepClone(), ["tools"]=tools, ["tool_choice"]=(selectedTools.Count > 0 && IsActionRequest(messages) ? "required" : "auto"), ["stream"]=false };
+                // Force a tool call only on the initial action request. After a tool result is
+                // appended, the model must be allowed to summarize or ask a follow-up question.
+                var awaitingToolResult = messages.LastOrDefault()?["role"]?.GetValue<string>() == "tool";
+                var forceTool = selectedTools.Count > 0 && IsActionRequest(messages) && !awaitingToolResult;
+                var body = new JsonObject { ["model"]=model.Model, ["messages"]=messages.DeepClone(), ["tools"]=tools, ["tool_choice"]=(forceTool ? "required" : "auto"), ["stream"]=false };
                 var client = factory.CreateClient("LLM");
                 if (!string.IsNullOrWhiteSpace(model.ApiKey))
                     client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", model.ApiKey);
