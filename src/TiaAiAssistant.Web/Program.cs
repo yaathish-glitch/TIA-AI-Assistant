@@ -119,10 +119,19 @@ sealed class ModelRouter(IConfiguration config) {
         status == System.Net.HttpStatusCode.Unauthorized ||
         status == System.Net.HttpStatusCode.Forbidden;
     public void MarkUnavailable(string id, System.Net.HttpStatusCode? status, string? detail = null) {
-        // Rate limits get a longer cooldown. Transient connectivity and server errors get a short one.
-        var seconds = status == System.Net.HttpStatusCode.TooManyRequests ? 300 : 30;
+        // Back off according to the failure class so a model that has exhausted its TPM
+        // allowance is not immediately selected again for every recursive tool turn.
+        var seconds = status switch {
+            System.Net.HttpStatusCode.TooManyRequests => 90,
+            System.Net.HttpStatusCode.RequestEntityTooLarge => 180,
+            System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden => 900,
+            _ when status is not null && (int)status >= 500 => 45,
+            _ => 30
+        };
         _cooldowns[id] = DateTimeOffset.UtcNow.AddSeconds(seconds);
-        _health[id] = (status?.ToString() ?? "Connection failure") + (string.IsNullOrWhiteSpace(detail) ? "" : ": " + detail);
+        var shortDetail = string.IsNullOrWhiteSpace(detail) ? "" : ": " + detail;
+        if (shortDetail.Length > 900) shortDetail = shortDetail[..900] + "…";
+        _health[id] = (status?.ToString() ?? "Connection failure") + shortDetail;
     }
     public void MarkHealthy(string id) { _cooldowns.TryRemove(id, out _); _health[id] = "Available"; }
     public object Health => Models.Select(m => new {
@@ -345,7 +354,10 @@ sealed class AiAgent(IHttpClientFactory factory, McpService mcp, IConfiguration 
                 var forceTool = selectedTools.Count > 0 && IsActionRequest(messages) && !awaitingToolResult;
                 // Keep up to 20 turns in server memory, but send a bounded working window
                 // to providers whose free-tier TPM limits are lower than the full conversation.
-                var requestMessages = BuildRequestMessages(messages, maxRecentMessages: 4, maxToolResultChars: 1800);
+                var requestMessages = BuildRequestMessages(messages,
+                    maxRecentMessages: config.GetValue<int?>("AI_ROUTER:MaxRecentMessages") ?? 6,
+                    maxToolResultChars: config.GetValue<int?>("AI_ROUTER:MaxToolResultChars") ?? 1200,
+                    maxRequestChars: config.GetValue<int?>("AI_ROUTER:MaxRequestChars") ?? 14000);
                 var body = new JsonObject { ["model"]=model.Model, ["messages"]=requestMessages, ["tools"]=tools, ["tool_choice"]=(forceTool ? "required" : "auto"), ["stream"]=false };
                 var client = factory.CreateClient("LLM");
                 if (!string.IsNullOrWhiteSpace(model.ApiKey))
@@ -402,20 +414,47 @@ sealed class AiAgent(IHttpClientFactory factory, McpService mcp, IConfiguration 
             (lastError?.Message ?? "No model responded.") + " Check cloud provider status, API keys, model availability, and /api/router/health.");
     }
 
-    private static JsonArray BuildRequestMessages(JsonArray messages, int maxRecentMessages, int maxToolResultChars) {
+    private static JsonArray BuildRequestMessages(JsonArray messages, int maxRecentMessages, int maxToolResultChars, int maxRequestChars) {
         var result = new JsonArray();
         if (messages.Count == 0) return result;
-        // Always retain the system instruction/capability registry.
+        // Keep the full conversation in server memory, but send a compact working set to
+        // providers. Older user/assistant turns become a short continuity note; raw MCP
+        // payloads are never copied into that note.
         result.Add(messages[0]?.DeepClone());
-        var recent = messages.Skip(1).TakeLast(maxRecentMessages).ToList();
-        // Avoid starting a provider request with an orphaned tool result/call fragment.
+        var recentStart = Math.Max(1, messages.Count - Math.Max(2, maxRecentMessages));
+        var older = messages.Skip(1).Take(recentStart - 1).ToList();
+        var memoryLines = older
+            .Where(x => x?["role"]?.GetValue<string>() is "user" or "assistant")
+            .Select(x => {
+                var role = x?["role"]?.GetValue<string>() ?? "";
+                var content = x?["content"];
+                var text = content is JsonValue v && v.TryGetValue<string>(out var plain) ? plain :
+                    content is JsonArray parts ? string.Join(" ", parts.Select(p => p?["text"]?.GetValue<string>() ?? "")) : "";
+                text = System.Text.RegularExpressions.Regex.Replace(text ?? "", @"\s+", " ").Trim();
+                if (text.Length > 260) text = text[..260] + "…";
+                return string.IsNullOrWhiteSpace(text) ? "" : (role == "user" ? "User: " : "Assistant: ") + text;
+            })
+            .Where(x => x.Length > 0).TakeLast(6).ToList();
+        if (memoryLines.Count > 0)
+            result.Add(new JsonObject { ["role"]="system", ["content"]="BRIEF CONVERSATION MEMORY (older turns; latest request takes priority):\n" + string.Join("\n", memoryLines) });
+
+        var recent = messages.Skip(recentStart).ToList();
+        // Preserve complete tool-call/result pairs. Never send an orphaned tool response.
         while (recent.Count > 0 && recent[0]?["role"]?.GetValue<string>() == "tool") recent.RemoveAt(0);
         foreach (var original in recent) {
             var item = original?.DeepClone();
             if (item?["role"]?.GetValue<string>() == "tool" && item["content"] is JsonValue content &&
-                content.TryGetValue<string>(out var text) && text.Length > maxToolResultChars)
-                item["content"] = text[..maxToolResultChars] + " … [older tool output trimmed for provider context]";
+                content.TryGetValue<string>(out var toolText) && toolText.Length > maxToolResultChars)
+                item["content"] = toolText[..maxToolResultChars] + " … [tool output compacted; full result remains in server history]";
             result.Add(item);
+        }
+
+        // Enforce a hard character budget (roughly 4 chars/token). Keep system context,
+        // continuity note and the newest user turn; drop oldest recent turns first.
+        while (result.Count > 2 && result.ToJsonString().Length > maxRequestChars) {
+            var removeAt = result.Count > 3 ? 2 : 1;
+            if (removeAt >= result.Count - 1) break;
+            result.RemoveAt(removeAt);
         }
         return result;
     }
@@ -517,7 +556,8 @@ sealed class AiAgent(IHttpClientFactory factory, McpService mcp, IConfiguration 
           .ThenBy(x => x.cap.Index)
           .ToList();
 
-        var configuredMax = config.GetValue<int?>("AI_ROUTER:MaxToolsPerRequest") ?? 8;
+        // Smaller, task-focused tool sets reduce prompt tokens and improve tool selection.
+        var configuredMax = config.GetValue<int?>("AI_ROUTER:MaxToolsPerRequest") ?? 5;
         var maxTools = Math.Clamp(configuredMax, 1, mcp.Tools.Count);
         // Keep all highly relevant HMI write tools available for graphic actions;
         // the configured cap is a ceiling, not a reason to prefer unrelated tools.
