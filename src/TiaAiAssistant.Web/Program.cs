@@ -223,7 +223,7 @@ sealed class AiAgent(IHttpClientFactory factory, McpService mcp, IConfiguration 
             new JsonObject { ["role"]="system", ["content"]=Instructions }));
         lock (history) {
             // Bound retained context to limit token growth while preserving recent exchanges.
-            while (history.Count > 25) history.RemoveAt(1);
+            while (history.Count > 9) history.RemoveAt(1);
             var content = new JsonArray(new JsonObject { ["type"]="text", ["text"]=message });
             if (!string.IsNullOrWhiteSpace(imageDataUrl)) content.Add(new JsonObject {
                 ["type"]="image_url", ["image_url"]=new JsonObject { ["url"]=imageDataUrl }
@@ -391,10 +391,22 @@ sealed class AiAgent(IHttpClientFactory factory, McpService mcp, IConfiguration 
             (lastError?.Message ?? "No model responded.") + " Check provider status or use the local Ollama model.");
     }
 
-    private List<(McpClientTool tool, int index)> SelectRelevantTools(JsonArray messages) {
-        var request = string.Join(" ", messages.Select(m => m?["content"]?.ToJsonString() ?? "")).ToLowerInvariant();
+    private static string LatestUserText(JsonArray messages) {
+        for (var i = messages.Count - 1; i >= 0; i--) {
+            var item = messages[i];
+            if (!string.Equals(item?["role"]?.GetValue<string>(), "user", StringComparison.OrdinalIgnoreCase)) continue;
+            var content = item?["content"];
+            if (content is JsonValue value && value.TryGetValue<string>(out var plain)) return plain;
+            if (content is JsonArray parts)
+                return string.Join(" ", parts.Select(p => p?["text"]?.GetValue<string>() ?? ""));
+        }
+        return "";
+    }
 
-        // Match user intent to MCP metadata using synonym groups rather than exact words only.
+    private List<(McpClientTool tool, int index)> SelectRelevantTools(JsonArray messages) {
+        var request = LatestUserText(messages).ToLowerInvariant();
+        if (string.IsNullOrWhiteSpace(request)) return new();
+
         var groups = new Dictionary<string, string[]> {
             ["screen"] = ["screen","screens","hmi screen","unified screen","navigate","navigation","open screen","go to"],
             ["graphic"] = ["graphic","graphics","rectangle","rect","box","shape","shapes","ellipse","circle","line","polygon","object","objects","draw"],
@@ -404,31 +416,27 @@ sealed class AiAgent(IHttpClientFactory factory, McpService mcp, IConfiguration 
             ["button"] = ["button","event","javascript","click"],
             ["plc"] = ["plc","lad","ladder","function block","data block","organization block","tag"],
             ["network"] = ["network","connection","device","profinet","ip address"],
-            ["project"] = ["project","bind","binding","currently open","active project"]
+            ["project"] = ["project","bind","binding","currently open","active project","project details"]
         };
         var matched = groups.Where(g => g.Value.Any(term => request.Contains(term, StringComparison.OrdinalIgnoreCase)))
             .Select(g => g.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var actionRequest = IsActionRequestText(request) || matched.Contains("project");
 
-        var actionRequest = new[] { "create","add","insert","make","edit","update","modify","change","delete","remove","navigate","open","go to","bind","configure","set" }
-            .Any(term => request.Contains(term, StringComparison.OrdinalIgnoreCase));
+        // Conversational messages such as "hi" should not carry any MCP schemas.
+        if (!actionRequest && matched.Count == 0) return new();
 
         var ranked = mcp.Tools.Select((tool,index) => {
             var haystack = (tool.Name + " " + tool.Description).ToLowerInvariant();
             var score = 0;
-            foreach (var group in matched) {
-                if (groups[group].Any(term => haystack.Contains(term, StringComparison.OrdinalIgnoreCase))) score += group switch {
-                    "screen" => 5, "graphic" => 7, "create" => 4, "edit" => 3, "project" => 4, _ => 2
-                };
-            }
-            // HMI graphical tasks should prefer graphic/object/screen operations.
+            foreach (var group in matched)
+                if (groups[group].Any(term => haystack.Contains(term, StringComparison.OrdinalIgnoreCase)))
+                    score += group switch { "screen" => 5, "graphic" => 7, "create" => 4, "edit" => 3, "project" => 5, _ => 2 };
             if (matched.Contains("graphic") && (haystack.Contains("hmi") || haystack.Contains("unified"))) score += 3;
             if (matched.Contains("screen") && (haystack.Contains("hmi") || haystack.Contains("unified"))) score += 2;
             return (tool,index,score);
-        }).Where(x => x.score > 0).OrderByDescending(x => x.score).ThenBy(x => x.index).Take(8)
-          .Select(x => (x.tool,x.index)).ToList();
+        }).Where(x => x.score > 0).OrderByDescending(x => x.score).ThenBy(x => x.index)
+          .Take(3).Select(x => (x.tool,x.index)).ToList();
 
-        // For an explicit TIA action, never silently send an empty tool list. If lexical ranking
-        // misses vendor-specific naming, expose a bounded set of the available tools for the domain.
         if (ranked.Count == 0 && actionRequest &&
             (request.Contains("tia") || request.Contains("portal") || request.Contains("wincc") ||
              request.Contains("hmi") || request.Contains("screen") || request.Contains("shape") ||
@@ -438,22 +446,23 @@ sealed class AiAgent(IHttpClientFactory factory, McpService mcp, IConfiguration 
                     var h = (x.tool.Name + " " + x.tool.Description).ToLowerInvariant();
                     return h.Contains("hmi") || h.Contains("screen") || h.Contains("unified") ||
                            h.Contains("graphic") || h.Contains("object") || h.Contains("shape");
-                }).Take(8).ToList();
+                }).Take(3).ToList();
         }
         return ranked;
     }
 
-    private static bool IsActionRequest(JsonArray messages) {
-        var request = string.Join(" ", messages.Select(m => m?["content"]?.ToJsonString() ?? "")).ToLowerInvariant();
-        return new[] { "create","add","insert","make","edit","update","modify","change","delete","remove","navigate","open","go to","bind","configure","set" }
+    private static bool IsActionRequestText(string request) =>
+        new[] { "create","add","insert","make","edit","update","modify","change","delete","remove","navigate","open","go to","bind","configure","set" }
             .Any(term => request.Contains(term, StringComparison.OrdinalIgnoreCase));
-    }
+
+    private static bool IsActionRequest(JsonArray messages) =>
+        IsActionRequestText(LatestUserText(messages));
 
     private static string CompactDescription(string? description) {
         if (string.IsNullOrWhiteSpace(description)) return "TIA Portal MCP operation.";
         // Preserve workflow instructions (especially preview -> execute and required IDs).
         var value = description.Trim();
-        return value.Length <= 1800 ? value : value[..1800];
+        return value.Length <= 650 ? value : value[..650];
     }
 
     private static JsonNode? CompactSchema(JsonNode? node) {
@@ -465,7 +474,7 @@ sealed class AiAgent(IHttpClientFactory factory, McpService mcp, IConfiguration 
             var compact = new JsonObject();
             foreach (var pair in obj) {
                 if (pair.Key is "title" or "examples" or "default" or "$comment" or
-                    "required" or "additionalProperties" or "minLength" or "maxLength" or
+                    "additionalProperties" or "minLength" or "maxLength" or
                     "minimum" or "maximum" or "exclusiveMinimum" or "exclusiveMaximum" or
                     "pattern" or "format" or "enum" or "const" or "oneOf" or "anyOf" or "allOf")
                     continue;
@@ -494,6 +503,10 @@ sealed class AiAgent(IHttpClientFactory factory, McpService mcp, IConfiguration 
         return new { answer=$"The action '{tool}' requires your approval before execution.", pending_approval=new { id, tool, arguments=args } };
     }
 
-    private static string ResultText(CallToolResult result) => JsonSerializer.Serialize(result);
+    private static string ResultText(CallToolResult result) {
+        var text = JsonSerializer.Serialize(result);
+        const int maxChars = 7000;
+        return text.Length <= maxChars ? text : text[..maxChars] + " … [tool output truncated by TIA AI Assistant to control model context size]";
+    }
     private sealed record PendingAction(string Provider, string ToolName, JsonObject Arguments, string CallId, string? ResponseId, JsonArray? Messages);
 }
