@@ -343,7 +343,10 @@ sealed class AiAgent(IHttpClientFactory factory, McpService mcp, IConfiguration 
                 // appended, the model must be allowed to summarize or ask a follow-up question.
                 var awaitingToolResult = messages.LastOrDefault()?["role"]?.GetValue<string>() == "tool";
                 var forceTool = selectedTools.Count > 0 && IsActionRequest(messages) && !awaitingToolResult;
-                var body = new JsonObject { ["model"]=model.Model, ["messages"]=messages.DeepClone(), ["tools"]=tools, ["tool_choice"]=(forceTool ? "required" : "auto"), ["stream"]=false };
+                // Keep up to 20 turns in server memory, but send a bounded working window
+                // to providers whose free-tier TPM limits are lower than the full conversation.
+                var requestMessages = BuildRequestMessages(messages, maxRecentMessages: 8, maxToolResultChars: 4000);
+                var body = new JsonObject { ["model"]=model.Model, ["messages"]=requestMessages, ["tools"]=tools, ["tool_choice"]=(forceTool ? "required" : "auto"), ["stream"]=false };
                 var client = factory.CreateClient("LLM");
                 if (!string.IsNullOrWhiteSpace(model.ApiKey))
                     client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", model.ApiKey);
@@ -397,6 +400,24 @@ sealed class AiAgent(IHttpClientFactory factory, McpService mcp, IConfiguration 
         }
         throw new InvalidOperationException("All eligible AI models failed or reached provider limits. No additional request quota is imposed by this application. " +
             (lastError?.Message ?? "No model responded.") + " Check cloud provider status, API keys, model availability, and /api/router/health.");
+    }
+
+    private static JsonArray BuildRequestMessages(JsonArray messages, int maxRecentMessages, int maxToolResultChars) {
+        var result = new JsonArray();
+        if (messages.Count == 0) return result;
+        // Always retain the system instruction/capability registry.
+        result.Add(messages[0]?.DeepClone());
+        var recent = messages.Skip(1).TakeLast(maxRecentMessages).ToList();
+        // Avoid starting a provider request with an orphaned tool result/call fragment.
+        while (recent.Count > 0 && recent[0]?["role"]?.GetValue<string>() == "tool") recent.RemoveAt(0);
+        foreach (var original in recent) {
+            var item = original?.DeepClone();
+            if (item?["role"]?.GetValue<string>() == "tool" && item["content"] is JsonValue content &&
+                content.TryGetValue<string>(out var text) && text.Length > maxToolResultChars)
+                item["content"] = text[..maxToolResultChars] + " … [older tool output trimmed for provider context]";
+            result.Add(item);
+        }
+        return result;
     }
 
     private static string LatestUserText(JsonArray messages) {
@@ -485,7 +506,7 @@ sealed class AiAgent(IHttpClientFactory factory, McpService mcp, IConfiguration 
           .ThenBy(x => x.cap.Index)
           .ToList();
 
-        var configuredMax = config.GetValue<int?>("AI_ROUTER:MaxToolsPerRequest") ?? 12;
+        var configuredMax = config.GetValue<int?>("AI_ROUTER:MaxToolsPerRequest") ?? 6;
         var maxTools = Math.Clamp(configuredMax, 1, mcp.Tools.Count);
         // Broad inspection can use a larger set, bounded by configuration and actual discovery.
         return ranked.Take(maxTools).Select(x => (x.cap.Tool,x.cap.Index)).ToList();
