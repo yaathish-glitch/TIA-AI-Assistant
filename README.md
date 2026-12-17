@@ -7,8 +7,8 @@ A local browser-based AI assistant for your existing Siemens TIA Portal MCP serv
 - ASP.NET Core web application and browser chat UI.
 - Official MCP C# SDK launches your existing .NET TIA MCP server over STDIO.
 - Discovers MCP tools and exposes their JSON schemas to the selected model.
-- OpenAI Responses API function calling.
-- Ollama OpenAI-compatible chat-completions tool calling (model must support tools).
+- OpenAI Responses API function calling, Groq OpenAI-compatible chat-completions tool calling, and Ollama local chat-completions tool calling.
+- Image attachments in chat (PNG, JPEG, WebP and GIF; up to 8 MB). Image understanding depends on the selected model supporting vision; use a vision-capable Groq/OpenAI model.
 - Read-only tools may execute automatically; write or unclassified tools require explicit approval.
 - Localhost binding by default.
 
@@ -16,7 +16,7 @@ A local browser-based AI assistant for your existing Siemens TIA Portal MCP serv
 
 - .NET 10 SDK
 - Your existing TIA Portal MCP server and its dependencies
-- For cloud mode: an OpenAI API key (billed separately from ChatGPT subscriptions)
+- For cloud mode: a Groq API key (free-tier limits apply) or OpenAI API key (billed separately from ChatGPT subscriptions)
 - For local mode: Ollama installed and a tool-capable model downloaded
 
 ## Windows setup
@@ -30,7 +30,8 @@ notepad src\TiaAiAssistant.Web\appsettings.Local.json
 ```
 
 Edit `appsettings.Local.json`:
-- `LLM_PROVIDER`: `openai` or `ollama`
+- `LLM_PROVIDER`: `groq`, `openai` or `ollama` (the example defaults to `groq`)
+- `GROQ_API_KEY` and `GROQ_MODEL`: Groq API key and a vision-capable, tool-capable model available to your account
 - `OPENAI_API_KEY`: your private API key for OpenAI mode
 - `OPENAI_MODEL`: model available to your API project
 - `OLLAMA_BASE_URL` and `OLLAMA_MODEL`: local Ollama endpoint and tool-capable model
@@ -47,7 +48,7 @@ dotnet restore .\TIA-AI-Assistant.sln
 dotnet run --project .\src\TiaAiAssistant.Web\TiaAiAssistant.Web.csproj
 ```
 
-Open http://127.0.0.1:8765, click **Connect MCP server**, then test with a read-only request such as listing available screens.
+Open http://127.0.0.1:8765, click **Connect MCP server**, then test with a read-only request such as listing available screens. Use the **＋ Image** button to attach a screenshot, HMI image or diagram for visual analysis.
 
 ## Safety notes
 
