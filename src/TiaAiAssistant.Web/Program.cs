@@ -30,7 +30,7 @@ app.MapGet("/api/status", (McpService mcp, IConfiguration config, ModelRouter ro
 }));
 app.MapGet("/api/router/models", (ModelRouter router) => Results.Ok(new {
     enabled = router.Enabled,
-    models = router.Models.Select(m => new { m.Id, m.Provider, m.Model, m.Enabled, m.Priority, m.SupportsTools, m.SupportsVision, m.FreeOnly })
+    models = router.Models.Select(m => new { m.Id, m.Provider, m.Model, m.Enabled, m.Priority, m.SupportsTools, m.SupportsVision, m.IsFree })
 }));
 
 app.MapPost("/api/mcp/connect", async (McpService mcp, IConfiguration config, CancellationToken ct) => {
