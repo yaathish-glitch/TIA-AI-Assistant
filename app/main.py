@@ -5,7 +5,7 @@ from pydantic import BaseModel
 from .config import settings
 from .providers import provider_status
 from .mcp_bridge import bridge
-from .agent import run_openai_agent, approve_openai_tool
+from .agent import run_agent, approve_tool
 
 app = FastAPI(title="TIA AI Assistant", version="0.2.0")
 ui_path = Path(__file__).parent / "static" / "index.html"
@@ -24,7 +24,7 @@ async def home():
 async def status():
     tools = await bridge.list_tools()
     return {"provider": provider_status(), "mcp_connected": bridge.session is not None,
-            "mcp_tool_count": len(tools), "agent_tool_calling": settings.llm_provider.lower() == "openai"}
+            "mcp_tool_count": len(tools), "agent_tool_calling": settings.llm_provider.lower() in ("openai", "ollama")}
 
 @app.post("/api/mcp/connect")
 async def connect_mcp():
@@ -46,9 +46,7 @@ async def list_tools():
 @app.post("/api/chat")
 async def chat(req: ChatRequest):
     try:
-        if settings.llm_provider.lower() != "openai":
-            raise HTTPException(501, detail="Ollama MCP tool-calling is the next provider milestone; Ollama text chat is available separately.")
-        return await run_openai_agent(req.message)
+        return await run_agent(req.message)
     except HTTPException:
         raise
     except Exception as exc:
@@ -57,7 +55,7 @@ async def chat(req: ChatRequest):
 @app.post("/api/approval/approve")
 async def approve(req: ApprovalRequest):
     try:
-        return await approve_openai_tool(req.approval_id)
+        return await approve_tool(req.approval_id)
     except KeyError as exc:
         raise HTTPException(404, detail=str(exc))
     except Exception as exc:
