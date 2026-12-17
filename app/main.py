@@ -3,15 +3,18 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 from .config import settings
-from .providers import generate_text, provider_status
-from .mcp_bridge import McpBridge
+from .providers import provider_status
+from .mcp_bridge import bridge
+from .agent import run_openai_agent, approve_openai_tool
 
-app = FastAPI(title="TIA AI Assistant", version="0.1.0")
-bridge = McpBridge()
+app = FastAPI(title="TIA AI Assistant", version="0.2.0")
 ui_path = Path(__file__).parent / "static" / "index.html"
 
 class ChatRequest(BaseModel):
     message: str
+
+class ApprovalRequest(BaseModel):
+    approval_id: str
 
 @app.get("/", response_class=HTMLResponse)
 async def home():
@@ -20,7 +23,8 @@ async def home():
 @app.get("/api/status")
 async def status():
     tools = await bridge.list_tools()
-    return {"provider": provider_status(), "mcp_connected": bridge.session is not None, "mcp_tool_count": len(tools)}
+    return {"provider": provider_status(), "mcp_connected": bridge.session is not None,
+            "mcp_tool_count": len(tools), "agent_tool_calling": settings.llm_provider.lower() == "openai"}
 
 @app.post("/api/mcp/connect")
 async def connect_mcp():
@@ -42,6 +46,19 @@ async def list_tools():
 @app.post("/api/chat")
 async def chat(req: ChatRequest):
     try:
-        return {"answer": await generate_text(req.message)}
+        if settings.llm_provider.lower() != "openai":
+            raise HTTPException(501, detail="Ollama MCP tool-calling is the next provider milestone; Ollama text chat is available separately.")
+        return await run_openai_agent(req.message)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(400, detail=str(exc))
+
+@app.post("/api/approval/approve")
+async def approve(req: ApprovalRequest):
+    try:
+        return await approve_openai_tool(req.approval_id)
+    except KeyError as exc:
+        raise HTTPException(404, detail=str(exc))
     except Exception as exc:
         raise HTTPException(400, detail=str(exc))
