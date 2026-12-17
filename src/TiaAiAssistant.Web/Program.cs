@@ -221,9 +221,12 @@ sealed class AiAgent(IHttpClientFactory factory, McpService mcp, IConfiguration 
         if (mcp.Tools.Count == 0) throw new InvalidOperationException("No MCP tools were discovered.");
         var history = _conversations.GetOrAdd(sessionId, _ => new JsonArray(
             new JsonObject { ["role"]="system", ["content"]=Instructions }));
+        // Keep the model's capability map synchronized with the tools actually discovered
+        // from the connected MCP server; never advertise tools that are not present.
+        lock (history) history[0]!["content"] = Instructions + "\\n\\n" + BuildCapabilityContext();
         lock (history) {
             // Bound retained context to limit token growth while preserving recent exchanges.
-            while (history.Count > 7) history.RemoveAt(1);
+            while (history.Count > 20) history.RemoveAt(1);
             var content = new JsonArray(new JsonObject { ["type"]="text", ["text"]=message });
             if (!string.IsNullOrWhiteSpace(imageDataUrl)) content.Add(new JsonObject {
                 ["type"]="image_url", ["image_url"]=new JsonObject { ["url"]=imageDataUrl }
@@ -261,7 +264,7 @@ sealed class AiAgent(IHttpClientFactory factory, McpService mcp, IConfiguration 
         var name = tool.Name.ToLowerInvariant();
         string[] readPrefixes = ["get_","list_","read_","find_","search_","inspect_","query_","describe_","show_","fetch_","check_"];
         if (readPrefixes.Any(name.StartsWith) ||
-            new[] { "_read", "_list", "_get", "_status", "_inspect", "_query", "_describe", "_fetch" }.Any(name.EndsWith))
+            new[] { "_read", "_list", "_get", "_status", "_inspect", "_query", "_describe", "_fetch", "_info", "_details" }.Any(name.EndsWith))
             return true;
         string[] writePrefixes = ["create_","add_","delete_","remove_","update_","write_","set_","assign_","configure_","modify_","rename_","move_","import_","download_","compile_","start_","stop_","reset_","change_","save_","build_","bind_","open_","connect_","attach_","activate_","close_"];
         if (writePrefixes.Any(name.StartsWith)) return false;
@@ -405,56 +408,90 @@ sealed class AiAgent(IHttpClientFactory factory, McpService mcp, IConfiguration 
         return "";
     }
 
-    private List<(McpClientTool tool, int index)> SelectRelevantTools(JsonArray messages) {
-        var request = LatestUserText(messages).ToLowerInvariant();
-        if (string.IsNullOrWhiteSpace(request)) return new();
+    private sealed record ToolCapability(McpClientTool Tool, int Index, string Category, string SearchText);
 
-        var groups = new Dictionary<string, string[]> {
-            ["screen"] = ["screen","screens","hmi screen","unified screen","navigate","navigation","open screen","go to"],
-            ["graphic"] = ["graphic","graphics","rectangle","rect","box","shape","shapes","ellipse","circle","line","polygon","object","objects","draw"],
-            ["create"] = ["create","add","insert","new","make"],
-            ["edit"] = ["edit","update","modify","change","resize","move","delete","remove"],
-            ["tag"] = ["tag","tags","tag table","io field","i/o field","process value"],
-            ["button"] = ["button","event","javascript","click"],
-            ["plc"] = ["plc","lad","ladder","function block","data block","organization block","tag"],
-            ["network"] = ["network","connection","device","profinet","ip address"],
-            ["project"] = ["project","bind","binding","currently open","active project","project details"]
-        };
-        var matched = groups.Where(g => g.Value.Any(term => request.Contains(term, StringComparison.OrdinalIgnoreCase)))
-            .Select(g => g.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var actionRequest = IsActionRequestText(request) || matched.Contains("project");
+    private List<ToolCapability> BuildToolRegistry() =>
+        mcp.Tools.Select((tool,index) => {
+            var schema = tool.JsonSchema.GetRawText();
+            var search = (tool.Name + " " + tool.Description + " " + schema).ToLowerInvariant();
+            var category = ClassifyTool(search);
+            return new ToolCapability(tool,index,category,search);
+        }).ToList();
 
-        // Conversational messages such as "hi" should not carry any MCP schemas.
-        if (!actionRequest && matched.Count == 0) return new();
-
-        var ranked = mcp.Tools.Select((tool,index) => {
-            var haystack = (tool.Name + " " + tool.Description).ToLowerInvariant();
-            var score = 0;
-            foreach (var group in matched)
-                if (groups[group].Any(term => haystack.Contains(term, StringComparison.OrdinalIgnoreCase)))
-                    score += group switch { "screen" => 5, "graphic" => 7, "create" => 4, "edit" => 3, "project" => 5, _ => 2 };
-            if (matched.Contains("graphic") && (haystack.Contains("hmi") || haystack.Contains("unified"))) score += 3;
-            if (matched.Contains("screen") && (haystack.Contains("hmi") || haystack.Contains("unified"))) score += 2;
-            return (tool,index,score);
-        }).Where(x => x.score > 0).OrderByDescending(x => x.score).ThenBy(x => x.index)
-          .Take(3).Select(x => (x.tool,x.index)).ToList();
-
-        if (ranked.Count == 0 && actionRequest &&
-            (request.Contains("tia") || request.Contains("portal") || request.Contains("wincc") ||
-             request.Contains("hmi") || request.Contains("screen") || request.Contains("shape") ||
-             request.Contains("rectangle") || request.Contains("box"))) {
-            ranked = mcp.Tools.Select((tool,index) => (tool,index))
-                .Where(x => {
-                    var h = (x.tool.Name + " " + x.tool.Description).ToLowerInvariant();
-                    return h.Contains("hmi") || h.Contains("screen") || h.Contains("unified") ||
-                           h.Contains("graphic") || h.Contains("object") || h.Contains("shape");
-                }).Take(3).ToList();
-        }
-        return ranked;
+    private static string ClassifyTool(string text) {
+        if (ContainsAny(text, "bind_project","open_project","project status","project information","active project")) return "project";
+        if (ContainsAny(text, "hmi","wincc","screen","unified","graphic","rectangle","shape","button","io field")) return "hmi";
+        if (ContainsAny(text, "tag table","plc tag","plc block","function block","data block","organization block","ladder","program block","plc")) return "plc";
+        if (ContainsAny(text, "network","profinet","connection","ip address","device configuration","topology")) return "network";
+        if (ContainsAny(text, "vci","version control","workspace","check-in","checkout","commit")) return "vci";
+        if (ContainsAny(text, "diagnostic","diagnostics","compile","message","alarm","error","status","health")) return "diagnostics";
+        return "other";
     }
 
+    private static bool ContainsAny(string text, params string[] terms) =>
+        terms.Any(term => text.Contains(term, StringComparison.OrdinalIgnoreCase));
+
+    private string BuildCapabilityContext() {
+        var registry = BuildToolRegistry();
+        var groups = registry.GroupBy(x => x.Category).OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase);
+        var lines = groups.Select(g => "- " + g.Key + ": " +
+            string.Join(", ", g.Select(x => x.Tool.Name)));
+        return "LIVE MCP CAPABILITY REGISTRY (authoritative; discovered from this connected server):\\n" +
+            string.Join("\\n", lines) +
+            "\\nOnly claim a capability if a matching tool is listed here and supplied in the current request. " +
+            "If a required tool is not supplied, explain that limitation; do not guess or invent tool names.";
+    }
+
+    private List<(McpClientTool tool, int index)> SelectRelevantTools(JsonArray messages) {
+        var request = LatestUserText(messages).ToLowerInvariant();
+        var registry = BuildToolRegistry();
+        if (string.IsNullOrWhiteSpace(request)) return new();
+
+        var categoryTerms = new Dictionary<string,string[]> {
+            ["project"] = ["project","bind","binding","currently open","active project","project details","project status","tia portal project"],
+            ["plc"] = ["plc","lad","ladder","program block","function block","data block","organization block","ob","fb","fc","db","device","cpu"],
+            ["hmi"] = ["hmi","wincc","unified","screen","screens","rectangle","rect","box","shape","graphic","button","io field","alarm","faceplate","navigate"],
+            ["network"] = ["network","profinet","connection","ip address","subnet","topology"],
+            ["vci"] = ["vci","version control","workspace","check in","check out","commit"],
+            ["diagnostics"] = ["diagnostic","compile","error","warning","messages","status","health"]
+        };
+        var requestedCategories = categoryTerms
+            .Where(pair => pair.Value.Any(term => request.Contains(term, StringComparison.OrdinalIgnoreCase)))
+            .Select(pair => pair.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        // Generic project inspection is intentionally broad: expose every inspection-capable
+        // tool, not just HMI tools, so the model can inspect the whole connected project.
+        var broadInspection = ContainsAny(request, "inspect","inspection","overview","project details","give me the details","current project","project information");
+        var actionRequest = IsActionRequestText(request) || requestedCategories.Contains("project") || broadInspection;
+        if (!actionRequest && requestedCategories.Count == 0) return new();
+
+        var ranked = registry.Select(cap => {
+            var score = 0;
+            if (requestedCategories.Contains(cap.Category)) score += 10;
+            foreach (var pair in categoryTerms)
+                if (requestedCategories.Contains(pair.Key) &&
+                    pair.Value.Any(term => cap.SearchText.Contains(term, StringComparison.OrdinalIgnoreCase)))
+                    score += 2;
+            if (broadInspection && ContainsAny(cap.SearchText, "get_","list_","read_","inspect","status","describe","query","fetch"))
+                score += 8;
+            if (IsReadOnly(cap.Tool) && ContainsAny(request, "inspect","read","list","show","details","overview"))
+                score += 3;
+            return (cap,score);
+        }).Where(x => x.score > 0)
+          .OrderByDescending(x => x.score)
+          .ThenBy(x => x.cap.Index)
+          .ToList();
+
+        var configuredMax = config.GetValue<int?>("AI_ROUTER:MaxToolsPerRequest") ?? 12;
+        var maxTools = Math.Clamp(configuredMax, 1, mcp.Tools.Count);
+        // Broad inspection can use a larger set, bounded by configuration and actual discovery.
+        return ranked.Take(maxTools).Select(x => (x.cap.Tool,x.cap.Index)).ToList();
+    }
+
+    private bool IsReadOnly(McpClientTool tool) => ReadOnly(tool);
+
     private static bool IsActionRequestText(string request) =>
-        new[] { "create","add","insert","make","edit","update","modify","change","delete","remove","navigate","open","go to","bind","configure","set" }
+        new[] { "create","add","insert","make","edit","update","modify","change","delete","remove","navigate","open","go to","bind","configure","set","inspect","list","show","read","get","fetch","describe","check" }
             .Any(term => request.Contains(term, StringComparison.OrdinalIgnoreCase));
 
     private static bool IsActionRequest(JsonArray messages) =>
@@ -507,7 +544,7 @@ sealed class AiAgent(IHttpClientFactory factory, McpService mcp, IConfiguration 
 
     private static string ResultText(CallToolResult result) {
         var text = JsonSerializer.Serialize(result);
-        const int maxChars = 3500;
+        const int maxChars = 10000;
         return text.Length <= maxChars ? text : text[..maxChars] + " … [tool output truncated by TIA AI Assistant to control model context size]";
     }
     private sealed record PendingAction(string Provider, string ToolName, JsonObject Arguments, string CallId, string? ResponseId, JsonArray? Messages);
