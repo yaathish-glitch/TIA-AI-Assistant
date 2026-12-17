@@ -345,7 +345,7 @@ sealed class AiAgent(IHttpClientFactory factory, McpService mcp, IConfiguration 
                 var forceTool = selectedTools.Count > 0 && IsActionRequest(messages) && !awaitingToolResult;
                 // Keep up to 20 turns in server memory, but send a bounded working window
                 // to providers whose free-tier TPM limits are lower than the full conversation.
-                var requestMessages = BuildRequestMessages(messages, maxRecentMessages: 8, maxToolResultChars: 4000);
+                var requestMessages = BuildRequestMessages(messages, maxRecentMessages: 4, maxToolResultChars: 1800);
                 var body = new JsonObject { ["model"]=model.Model, ["messages"]=requestMessages, ["tools"]=tools, ["tool_choice"]=(forceTool ? "required" : "auto"), ["stream"]=false };
                 var client = factory.CreateClient("LLM");
                 if (!string.IsNullOrWhiteSpace(model.ApiKey))
@@ -506,7 +506,7 @@ sealed class AiAgent(IHttpClientFactory factory, McpService mcp, IConfiguration 
           .ThenBy(x => x.cap.Index)
           .ToList();
 
-        var configuredMax = config.GetValue<int?>("AI_ROUTER:MaxToolsPerRequest") ?? 6;
+        var configuredMax = config.GetValue<int?>("AI_ROUTER:MaxToolsPerRequest") ?? 3;
         var maxTools = Math.Clamp(configuredMax, 1, mcp.Tools.Count);
         // Broad inspection can use a larger set, bounded by configuration and actual discovery.
         return ranked.Take(maxTools).Select(x => (x.cap.Tool,x.cap.Index)).ToList();
@@ -525,7 +525,7 @@ sealed class AiAgent(IHttpClientFactory factory, McpService mcp, IConfiguration 
         if (string.IsNullOrWhiteSpace(description)) return "TIA Portal MCP operation.";
         // Preserve workflow instructions (especially preview -> execute and required IDs).
         var value = description.Trim();
-        return value.Length <= 1200 ? value : value[..1200];
+        return value.Length <= 600 ? value : value[..600];
     }
 
     private static JsonNode? CompactSchema(JsonNode? node) {
@@ -568,7 +568,7 @@ sealed class AiAgent(IHttpClientFactory factory, McpService mcp, IConfiguration 
 
     private static string ResultText(CallToolResult result) {
         var text = JsonSerializer.Serialize(result);
-        const int maxChars = 10000;
+        const int maxChars = 4000;
         return text.Length <= maxChars ? text : text[..maxChars] + " … [tool output truncated by TIA AI Assistant to control model context size]";
     }
     private sealed record PendingAction(string Provider, string ToolName, JsonObject Arguments, string CallId, string? ResponseId, JsonArray? Messages);
