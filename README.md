@@ -1,49 +1,62 @@
 # TIA AI Assistant
 
-A local AI chat interface for your Siemens TIA Portal MCP server.
+A local browser-based AI assistant for your existing Siemens TIA Portal MCP server. The active application backend is **C# / ASP.NET Core on .NET 10**. No Python installation is required.
 
-## Development milestone 0.2
+## Current .NET implementation
 
-- FastAPI backend and browser chat interface.
-- Starts your existing .NET MCP server over STDIO and discovers its tools.
-- OpenAI Responses API function calling: the model can select tools using their MCP schemas.
-- Read-only tools are eligible for automatic execution using conservative name/description heuristics.
-- Write or unclassified tools pause for explicit approval in the UI.
-- Ollama-compatible local models can call discovered MCP tools through the OpenAI-compatible chat-completions endpoint (the selected model must support tool calling).
-- Binds to localhost by default.
+- ASP.NET Core web application and browser chat UI.
+- Official MCP C# SDK launches your existing .NET TIA MCP server over STDIO.
+- Discovers MCP tools and exposes their JSON schemas to the selected model.
+- OpenAI Responses API function calling.
+- Ollama OpenAI-compatible chat-completions tool calling (model must support tools).
+- Read-only tools may execute automatically; write or unclassified tools require explicit approval.
+- Localhost binding by default.
+
+## Requirements
+
+- .NET 10 SDK
+- Your existing TIA Portal MCP server and its dependencies
+- For cloud mode: an OpenAI API key (billed separately from ChatGPT subscriptions)
+- For local mode: Ollama installed and a tool-capable model downloaded
 
 ## Windows setup
 
-```powershell
-py -3.11 -m venv .venv
-.\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-Copy-Item .env.example .env
-```
-
-Edit `.env`:
-- Set `TIA_MCP_PROJECT` to the full path of your `TiaMcpServer.csproj`.
-- Set `OPENAI_API_KEY` for cloud model use.
-- Choose a model available to your OpenAI API project in `OPENAI_MODEL`.
-
-Start the application:
+Open PowerShell in the repository root:
 
 ```powershell
-uvicorn app.main:app --host 127.0.0.1 --port 8765 --reload
+dotnet --version
+Copy-Item src\TiaAiAssistant.Web\appsettings.Local.example.json src\TiaAiAssistant.Web\appsettings.Local.json
+notepad src\TiaAiAssistant.Web\appsettings.Local.json
 ```
 
-Open http://127.0.0.1:8765, connect the MCP server, then ask a read-only question first (for example, list the available screens). Write or unclassified actions display an approval card before execution.
+Edit `appsettings.Local.json`:
+- `LLM_PROVIDER`: `openai` or `ollama`
+- `OPENAI_API_KEY`: your private API key for OpenAI mode
+- `OPENAI_MODEL`: model available to your API project
+- `OLLAMA_BASE_URL` and `OLLAMA_MODEL`: local Ollama endpoint and tool-capable model
+- `TIA_MCP_PROJECT`: full path to your existing `TiaMcpServer.csproj`
+- `TIA_MCP_DOTNET`: normally `dotnet`
+- `TIA_MCP_ARGS`: normally `--access-mode read-write`
 
-## Model providers
+The local settings file is git-ignored. Do not commit API keys.
 
-**OpenAI cloud:** `LLM_PROVIDER=openai`, `OPENAI_API_KEY`, and `OPENAI_MODEL`. API usage is billed separately from ChatGPT subscriptions.
+Restore and run:
 
-**Ollama local:** `LLM_PROVIDER=ollama`, `OLLAMA_BASE_URL`, and `OLLAMA_MODEL`. The app sends MCP tool schemas to Ollama's OpenAI-compatible endpoint. Use a model that supports tool calling; model behavior and schema adherence vary. Ollama runs locally, but model inference may be slower on machines with limited VRAM.
+```powershell
+dotnet restore .\TIA-AI-Assistant.sln
+dotnet run --project .\src\TiaAiAssistant.Web\TiaAiAssistant.Web.csproj
+```
 
-## Safety
+Open http://127.0.0.1:8765, click **Connect MCP server**, then test with a read-only request such as listing available screens.
 
-- Keep `.env` private; never commit API keys.
-- Do not expose this app or the MCP server to the public internet.
-- The read/write classifier is heuristic, not a formal security boundary. Review tool descriptions and behavior before using this against a production engineering project.
-- Review every proposed write operation. Do not use this app for safety functions, emergency stops, interlocks, or unattended machine control.
-- Test against a backed-up, non-production TIA Portal project first.
+## Safety notes
+
+- The app starts the MCP server as a child process over STDIO; do not start a second copy manually.
+- Keep the app bound to localhost. Do not expose it to the public internet.
+- The read/write classifier is heuristic, not a formal security boundary. Review actual tool names/descriptions and test against a backed-up, non-production TIA project.
+- Approval is required for tools classified as write or unclassified. Reject any action whose tool name or arguments are unexpected.
+- Never use this assistant for safety functions, emergency stops, interlocks, or unattended machine control.
+
+## Legacy scaffold
+
+The original Python prototype files are retained temporarily for reference only. They are not required to build or run the .NET application. The active project is `src/TiaAiAssistant.Web`.
