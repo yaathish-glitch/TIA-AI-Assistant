@@ -30,7 +30,7 @@ app.MapGet("/api/status", (McpService mcp, IConfiguration config, ModelRouter ro
 }));
 app.MapGet("/api/router/models", (ModelRouter router) => Results.Ok(new {
     enabled = router.Enabled,
-    models = router.Models.Select(m => new { m.Id, m.Provider, m.Model, m.Enabled, configured = m.Provider.Equals("ollama", StringComparison.OrdinalIgnoreCase) || !string.IsNullOrWhiteSpace(m.ApiKey), m.Priority, m.SupportsTools, m.SupportsVision, m.IsFree })
+    models = router.Models.Select(m => new { m.Id, m.Provider, m.Model, m.Enabled, configured = !string.IsNullOrWhiteSpace(m.ApiKey), m.Priority, m.SupportsTools, m.SupportsVision, m.IsFree })
 }));
 app.MapGet("/api/router/health", (ModelRouter router) => Results.Ok(router.Health));
 
@@ -81,17 +81,20 @@ sealed class ModelRouter(IConfiguration config) {
             var list = configured is { Count: > 0 } ? configured : new List<RouterModel> {
                 new RouterModel { Id="groq-qwen3.8-27b", Provider="groq", BaseUrl="https://api.groq.com/openai/v1", Model="qwen/qwen3.8-27b", ApiKeySetting="GROQ_API_KEY", Enabled=true, Priority=10, SupportsTools=true, SupportsVision=false, IsFree=true, TaskTypes=["automation","general","coding"] },
                 new RouterModel { Id="groq-gpt-oss-120b", Provider="groq", BaseUrl="https://api.groq.com/openai/v1", Model="openai/gpt-oss-120b", ApiKeySetting="GROQ_API_KEY", Enabled=true, Priority=20, SupportsTools=true, SupportsVision=false, IsFree=true, TaskTypes=["reasoning","automation","general","coding"] },
-                new RouterModel { Id="groq-gpt-oss-20b", Provider="groq", BaseUrl="https://api.groq.com/openai/v1", Model="openai/gpt-oss-20b", ApiKeySetting="GROQ_API_KEY", Enabled=true, Priority=30, SupportsTools=true, SupportsVision=false, IsFree=true, TaskTypes=["general","automation","coding"] },
-                new RouterModel { Id="ollama-qwen3", Provider="ollama", BaseUrl=config["OLLAMA_BASE_URL"] ?? "http://localhost:11434/v1", Model=config["OLLAMA_MODEL"] ?? "qwen3:4b", ApiKeySetting="", Enabled=true, Priority=100, SupportsTools=true, SupportsVision=false, IsFree=true, TaskTypes=["general","automation","coding"] }
+                new RouterModel { Id="groq-gpt-oss-20b", Provider="groq", BaseUrl="https://api.groq.com/openai/v1", Model="openai/gpt-oss-20b", ApiKeySetting="GROQ_API_KEY", Enabled=true, Priority=30, SupportsTools=true, SupportsVision=false, IsFree=true, TaskTypes=["general","automation","coding"] }
             };
+            // Cloud-only mode: ignore legacy Ollama/local entries in existing local settings.
+            list = list.Where(m => !m.Provider.Equals("ollama", StringComparison.OrdinalIgnoreCase) &&
+                                   !m.Provider.Equals("local", StringComparison.OrdinalIgnoreCase)).ToList();
             foreach (var m in list) {
-                if (string.IsNullOrWhiteSpace(m.BaseUrl)) m.BaseUrl = "http://localhost:11434/v1";
+                if (string.IsNullOrWhiteSpace(m.BaseUrl) && m.Provider.Equals("groq", StringComparison.OrdinalIgnoreCase))
+                    m.BaseUrl = "https://api.groq.com/openai/v1";
                 if (!string.IsNullOrWhiteSpace(m.ApiKeySetting)) m.ApiKey = config[m.ApiKeySetting];
             }
             return list;
         }
     }
-    public string PrimaryModel => Models.Where(m=>m.Enabled && (m.Provider.Equals("ollama", StringComparison.OrdinalIgnoreCase) || !string.IsNullOrWhiteSpace(m.ApiKey)))
+    public string PrimaryModel => Models.Where(m=>m.Enabled && !string.IsNullOrWhiteSpace(m.ApiKey))
         .OrderBy(m=>m.Priority).Select(m=>m.Id+" ("+m.Model+")").FirstOrDefault() ?? "Add GROQ_API_KEY to enable cloud models";
     public string ActiveSummary => Enabled ? "Built-in AI Router" : "AI Router disabled";
     public List<RouterModel> GetCandidates(JsonArray messages, bool hasImage) {
@@ -101,9 +104,9 @@ sealed class ModelRouter(IConfiguration config) {
             : hasImage ? "vision" : "general";
         var freeOnly = config.GetValue<bool?>("AI_ROUTER:FreeModelsOnly") ?? true;
         var routerEnabled = Enabled;
-        return Models.Where(m => m.Enabled && m.SupportsTools && (m.Provider.Equals("ollama", StringComparison.OrdinalIgnoreCase) || !string.IsNullOrWhiteSpace(m.ApiKey)) && (!hasImage || m.SupportsVision) &&
+        return Models.Where(m => m.Enabled && m.SupportsTools && !string.IsNullOrWhiteSpace(m.ApiKey) && (!hasImage || m.SupportsVision) &&
                 (!freeOnly || m.IsFree) &&
-                (routerEnabled || m.Provider.Equals("ollama", StringComparison.OrdinalIgnoreCase)) &&
+                routerEnabled &&
                 (!_cooldowns.TryGetValue(m.Id, out var until) || until <= DateTimeOffset.UtcNow))
             .OrderBy(m => m.TaskTypes.Count == 0 || m.TaskTypes.Contains(task, StringComparer.OrdinalIgnoreCase) ? 0 : 1)
             .ThenBy(m => m.Priority).ToList();
@@ -257,7 +260,7 @@ sealed class AiAgent(IHttpClientFactory factory, McpService mcp, IConfiguration 
         }
     }
 
-    private string Provider => config["LLM_PROVIDER"] ?? "ollama";
+    private string Provider => config["LLM_PROVIDER"] ?? "groq";
     private bool ReadOnly(McpClientTool tool) {
         // Classify primarily from the operation name. Descriptions often mention other
         // capabilities (including writes), which must not turn a status/read tool into a write.
@@ -393,7 +396,7 @@ sealed class AiAgent(IHttpClientFactory factory, McpService mcp, IConfiguration 
             }
         }
         throw new InvalidOperationException("All eligible AI models failed or reached provider limits. No additional request quota is imposed by this application. " +
-            (lastError?.Message ?? "No model responded.") + " Check provider status or use the local Ollama model.");
+            (lastError?.Message ?? "No model responded.") + " Check cloud provider status, API keys, model availability, and /api/router/health.");
     }
 
     private static string LatestUserText(JsonArray messages) {
