@@ -10,7 +10,7 @@ builder.Services.AddSingleton<McpService>();
 // Local models can take longer than the default HttpClient timeout (100 seconds),
  // especially when Ollama is reasoning over a large MCP tool schema.
 var llmTimeoutSeconds = builder.Configuration.GetValue<int?>("LLM_HTTP_TIMEOUT_SECONDS") ?? 600;
-builder.Services.AddHttpClient(client => {
+builder.Services.AddHttpClient("LLM", client => {
     client.Timeout = TimeSpan.FromSeconds(Math.Clamp(llmTimeoutSeconds, 30, 1800));
 });
 builder.Services.AddSingleton<AiAgent>();
@@ -188,7 +188,7 @@ sealed class AiAgent(IHttpClientFactory factory, McpService mcp, IConfiguration 
                 new JsonObject { ["type"]="input_image", ["image_url"]=imageDataUrl })
         });
         else body["input"] = userMessage;
-        var client = factory.CreateClient();
+        var client = factory.CreateClient("LLM");
         client.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", key);
         using var response = await client.PostAsJsonAsync("https://api.openai.com/v1/responses", body, ct);
         var json = JsonNode.Parse(await response.Content.ReadAsStringAsync(ct))?.AsObject() ?? new JsonObject();
@@ -224,7 +224,7 @@ sealed class AiAgent(IHttpClientFactory factory, McpService mcp, IConfiguration 
                 ["parameters"]=JsonNode.Parse(tool.JsonSchema.GetRawText()) }
         });
         var body = new JsonObject { ["model"]=model, ["messages"]=messages, ["tools"]=tools, ["tool_choice"]="auto", ["stream"]=false };
-        var client = factory.CreateClient();
+        var client = factory.CreateClient("LLM");
         if (groq) {
             var key = config["GROQ_API_KEY"];
             if (string.IsNullOrWhiteSpace(key)) throw new InvalidOperationException("Set GROQ_API_KEY in appsettings.Local.json.");
