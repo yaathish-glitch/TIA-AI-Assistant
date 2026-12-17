@@ -154,7 +154,8 @@ sealed class AiAgent(IHttpClientFactory factory, McpService mcp, IConfiguration 
         return !writes.Any(text.Contains) && reads.Any(text.Contains);
     }
 
-    private async Task<object> OpenAiTurnAsync(string? userMessage, string? previousId, JsonArray? continuation, CancellationToken ct) {
+    private async Task<object> OpenAiTurnAsync(string? userMessage, string? previousId, JsonArray? continuation, CancellationToken ct, int depth = 0) {
+        if (depth >= 8) return new { answer = "Stopped after the 8-step tool-call safety limit.", pending_approval = (object?)null };
         var key = config["OPENAI_API_KEY"];
         if (string.IsNullOrWhiteSpace(key)) throw new InvalidOperationException("Set OPENAI_API_KEY in your local environment.");
         var tools = new JsonArray();
@@ -188,10 +189,11 @@ sealed class AiAgent(IHttpClientFactory factory, McpService mcp, IConfiguration 
         if (!ReadOnly(selected)) return QueueApproval("openai", selected.Name, args, callId, responseId, null);
         var result = await mcp.CallAsync(selected.Name, args, ct);
         return await OpenAiTurnAsync(null, responseId, new JsonArray(new JsonObject {
-            ["type"]="function_call_output", ["call_id"]=callId, ["output"]=ResultText(result) }), ct);
+            ["type"]="function_call_output", ["call_id"]=callId, ["output"]=ResultText(result) }), ct, depth + 1);
     }
 
-    private async Task<object> OllamaTurnAsync(JsonArray messages, CancellationToken ct) {
+    private async Task<object> OllamaTurnAsync(JsonArray messages, CancellationToken ct, int depth = 0) {
+        if (depth >= 8) return new { answer = "Stopped after the 8-step tool-call safety limit.", pending_approval = (object?)null };
         var baseUrl = (config["OLLAMA_BASE_URL"] ?? "http://localhost:11434/v1").TrimEnd('/');
         var tools = new JsonArray();
         foreach (var (tool, i) in mcp.Tools.Select((t,i)=>(t,i))) tools.Add(new JsonObject {
@@ -219,7 +221,7 @@ sealed class AiAgent(IHttpClientFactory factory, McpService mcp, IConfiguration 
         if (!ReadOnly(selected)) return QueueApproval("ollama", selected.Name, args, callId, null, messages);
         var result = await mcp.CallAsync(selected.Name, args, ct);
         messages.Add(new JsonObject { ["role"]="tool", ["tool_call_id"]=callId, ["content"]=ResultText(result) });
-        return await OllamaTurnAsync(messages, ct);
+        return await OllamaTurnAsync(messages, ct, depth + 1);
     }
 
     private object QueueApproval(string provider, string tool, JsonObject args, string callId, string? responseId, JsonArray? messages) {
