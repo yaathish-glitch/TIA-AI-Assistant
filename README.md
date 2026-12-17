@@ -63,7 +63,7 @@ Open http://127.0.0.1:8765, click **Connect MCP server**, then test with a read-
 
 ## Cloud model pool (Groq free tier)
 
-The example configuration now registers three Groq-hosted models ahead of the local Ollama fallback:
+The application now loads three Groq-hosted model entries automatically when no custom `AI_ROUTER:Models` list is supplied. The local Ollama model remains the final fallback:
 
 - `qwen/qwen3.8-27b`
 - `openai/gpt-oss-120b`
@@ -73,9 +73,9 @@ Groq documents tool calling for these models and provides an OpenAI-compatible A
 
 To enable the cloud pool:
 
-1. Create a free GroqCloud account and generate an API key.
+1. Create a GroqCloud account and generate an API key (free Developer access is subject to Groq's published rate limits).
 2. Open `src\\TiaAiAssistant.Web\\appsettings.Local.json` (not the `.example.json` file).
-3. Add `GROQ_API_KEY` with your key. Do not commit this file or share the key.
+3. Add `GROQ_API_KEY` with your key. Do not commit this file or share the key. The key must be a top-level setting, not inside `AI_ROUTER`.
 4. Copy the `AI_ROUTER:Models` array from `appsettings.Local.example.json` into your local file, replacing the old array. Keep your existing `TIA_MCP_PROJECT` path.
 5. Restart the app. The router tries the Groq models by priority and falls back to local Ollama when the cloud models are unavailable.
 
@@ -85,7 +85,7 @@ Example secret setting:
 "GROQ_API_KEY": "your-real-key-here"
 ```
 
-The application never switches to paid models automatically. The `IsFree` flag is an explicit configuration allowlist, not live billing verification; only enable models after verifying the provider's current free-tier terms. Additional providers can be added to `AI_ROUTER:Models` when their OpenAI-compatible endpoint, tool-calling support and free access have been verified.
+The application never switches to a different provider or model outside the configured allowlist. Groq model pricing and free-tier quotas can change; the `IsFree` flag is only your local allowlist and is not live billing verification. Check the provider's current pricing and Developer Plan limits before use. Do not add credits or enable paid billing if you require zero-cost usage. Additional providers can be added to `AI_ROUTER:Models` when their OpenAI-compatible endpoint, tool-calling support and free access have been verified.
 
 ## Legacy scaffold
 
