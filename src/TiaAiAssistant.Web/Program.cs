@@ -18,7 +18,7 @@ app.MapGet("/api/status", (McpService mcp, IConfiguration config) => Results.Ok(
     provider = config["LLM_PROVIDER"] ?? "openai",
     model = (config["LLM_PROVIDER"] ?? "openai").ToLowerInvariant() switch {
         "ollama" => config["OLLAMA_MODEL"] ?? "qwen3:4b",
-        "groq" => config["GROQ_MODEL"] ?? "llama-4-scout-17b-16e-instruct",
+        "groq" => config["GROQ_MODEL"] ?? "qwen/qwen3.8-27b",
         _ => config["OPENAI_MODEL"] ?? "gpt-6.3-astra"
     },
     mcpConnected = mcp.Connected,
@@ -212,7 +212,7 @@ sealed class AiAgent(IHttpClientFactory factory, McpService mcp, IConfiguration 
         if (depth >= 8) return new { answer = "Stopped after the 8-step tool-call safety limit.", pending_approval = (object?)null };
         var groq = Provider.Equals("groq", StringComparison.OrdinalIgnoreCase);
         var baseUrl = groq ? "https://api.groq.com/openai/v1" : (config["OLLAMA_BASE_URL"] ?? "http://localhost:11434/v1").TrimEnd('/');
-        var model = groq ? (config["GROQ_MODEL"] ?? "llama-4-scout-17b-16e-instruct") : (config["OLLAMA_MODEL"] ?? "qwen3:4b");
+        var model = groq ? (config["GROQ_MODEL"] ?? "qwen/qwen3.8-27b") : (config["OLLAMA_MODEL"] ?? "qwen3:4b");
         var tools = new JsonArray();
         foreach (var (tool, i) in mcp.Tools.Select((t,i)=>(t,i))) tools.Add(new JsonObject {
             ["type"]="function", ["function"]=new JsonObject { ["name"]="mcp_tool_"+i, ["description"]=tool.Description,
