@@ -223,7 +223,7 @@ sealed class AiAgent(IHttpClientFactory factory, McpService mcp, IConfiguration 
             new JsonObject { ["role"]="system", ["content"]=Instructions }));
         // Keep the model's capability map synchronized with the tools actually discovered
         // from the connected MCP server; never advertise tools that are not present.
-        lock (history) history[0]!["content"] = Instructions + "\\n\\n" + BuildCapabilityContext();
+        lock (history) history[0]!["content"] = Instructions + "\n\n" + BuildCapabilityContext();
         lock (history) {
             // Bound retained context to limit token growth while preserving recent exchanges.
             while (history.Count > 20) history.RemoveAt(1);
@@ -437,7 +437,7 @@ sealed class AiAgent(IHttpClientFactory factory, McpService mcp, IConfiguration 
         var lines = groups.Select(g => "- " + g.Key + ": " +
             string.Join(", ", g.Select(x => x.Tool.Name)));
         return "LIVE MCP CAPABILITY REGISTRY (authoritative; discovered from this connected server):\\n" +
-            string.Join("\\n", lines) +
+            string.Join("\n", lines) +
             "\\nOnly claim a capability if a matching tool is listed here and supplied in the current request. " +
             "If a required tool is not supplied, explain that limitation; do not guess or invent tool names.";
     }
@@ -501,7 +501,7 @@ sealed class AiAgent(IHttpClientFactory factory, McpService mcp, IConfiguration 
         if (string.IsNullOrWhiteSpace(description)) return "TIA Portal MCP operation.";
         // Preserve workflow instructions (especially preview -> execute and required IDs).
         var value = description.Trim();
-        return value.Length <= 650 ? value : value[..650];
+        return value.Length <= 1200 ? value : value[..1200];
     }
 
     private static JsonNode? CompactSchema(JsonNode? node) {
