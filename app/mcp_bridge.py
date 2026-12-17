@@ -1,5 +1,4 @@
-import os
-import shlex
+import os, shlex
 from contextlib import AsyncExitStack
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
@@ -8,8 +7,9 @@ class McpBridge:
     def __init__(self):
         self.stack = AsyncExitStack()
         self.session = None
-
     async def connect(self, project_path: str, dotnet: str, extra_args: str = ""):
+        if self.session:
+            await self.disconnect()
         if not project_path:
             raise ValueError("Set TIA_MCP_PROJECT in .env")
         if not os.path.isfile(project_path):
@@ -22,14 +22,18 @@ class McpBridge:
         self.session = await self.stack.enter_async_context(ClientSession(read, write))
         await self.session.initialize()
         return await self.list_tools()
-
     async def list_tools(self):
         if not self.session:
             return []
         result = await self.session.list_tools()
         return [{"name": t.name, "description": t.description or "", "inputSchema": t.inputSchema} for t in result.tools]
-
+    async def call_tool(self, name: str, arguments: dict):
+        if not self.session:
+            raise RuntimeError("MCP server is not connected.")
+        return await self.session.call_tool(name, arguments)
     async def disconnect(self):
         await self.stack.aclose()
         self.stack = AsyncExitStack()
         self.session = None
+
+bridge = McpBridge()
