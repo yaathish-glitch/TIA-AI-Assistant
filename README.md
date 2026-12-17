@@ -1,29 +1,49 @@
 # TIA AI Assistant
 
-A local chat interface scaffold for Siemens TIA Portal MCP, with selectable cloud and local LLM providers.
+A local AI chat interface for your Siemens TIA Portal MCP server.
 
-## Architecture
-- FastAPI backend and browser chat UI
-- Python MCP client launches the existing C# MCP server over STDIO
-- OpenAI Responses API cloud provider
-- Ollama local provider using an OpenAI-compatible endpoint
-- Local-only binding by default (`127.0.0.1`)
+## Development milestone 0.2
+
+- FastAPI backend and browser chat interface.
+- Starts your existing .NET MCP server over STDIO and discovers its tools.
+- OpenAI Responses API function calling: the model can select tools using their MCP schemas.
+- Read-only tools are eligible for automatic execution using conservative name/description heuristics.
+- Write or unclassified tools pause for explicit approval in the UI.
+- Ollama provider is available for text chat; local-model MCP tool calling is not implemented yet.
+- Binds to localhost by default.
 
 ## Windows setup
+
 ```powershell
 py -3.11 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 Copy-Item .env.example .env
-# Edit .env: set TIA_MCP_PROJECT and provider settings
+```
+
+Edit `.env`:
+- Set `TIA_MCP_PROJECT` to the full path of your `TiaMcpServer.csproj`.
+- Set `OPENAI_API_KEY` for cloud model use.
+- Choose a model available to your OpenAI API project in `OPENAI_MODEL`.
+
+Start the application:
+
+```powershell
 uvicorn app.main:app --host 127.0.0.1 --port 8765 --reload
 ```
-Open http://127.0.0.1:8765
 
-## Providers
-Set `LLM_PROVIDER=openai`, `OPENAI_API_KEY`, and `OPENAI_MODEL` for cloud inference. API use is billed separately from a ChatGPT subscription.
+Open http://127.0.0.1:8765, connect the MCP server, then ask a read-only question first (for example, list the available screens). Write or unclassified actions display an approval card before execution.
 
-Set `LLM_PROVIDER=ollama`, `OLLAMA_BASE_URL`, and `OLLAMA_MODEL` for local inference through Ollama. Select a model with tool-calling support appropriate to your hardware.
+## Model providers
 
-## Safety and current scope
-This is an initial scaffold. It currently supports provider text chat and MCP server connection/tool discovery. It does **not** yet pass MCP tools into the LLM or execute tool calls. That is intentional until the real TIA tool schemas are reviewed and read/write tools are classified. Keep `.env` private and do not expose this app to the public internet. This is not a safety-rated control system.
+**OpenAI cloud:** `LLM_PROVIDER=openai`, `OPENAI_API_KEY`, and `OPENAI_MODEL`. API usage is billed separately from ChatGPT subscriptions.
+
+**Ollama local:** `LLM_PROVIDER=ollama`, `OLLAMA_BASE_URL`, and `OLLAMA_MODEL`. In this milestone Ollama supports ordinary chat only; MCP tool calling will be added in a later milestone.
+
+## Safety
+
+- Keep `.env` private; never commit API keys.
+- Do not expose this app or the MCP server to the public internet.
+- The read/write classifier is heuristic, not a formal security boundary. Review tool descriptions and behavior before using this against a production engineering project.
+- Review every proposed write operation. Do not use this app for safety functions, emergency stops, interlocks, or unattended machine control.
+- Test against a backed-up, non-production TIA Portal project first.
