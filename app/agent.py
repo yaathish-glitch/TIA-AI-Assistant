@@ -164,3 +164,119 @@ async def approve_openai_tool(approval_id: str) -> dict:
                     "output": _serialize_result(result)}],
             tools=state["definitions"], parallel_tool_calls=False)
     return {"answer": "Stopped after the 8-step tool-call safety limit.", "pending_approval": None}
+
+async def _ollama_completion(messages: list[dict], definitions: list[dict]) -> dict:
+    import httpx
+    url = settings.ollama_base_url.rstrip("/") + "/chat/completions"
+    payload = {
+        "model": settings.ollama_model,
+        "messages": messages,
+        "tools": definitions,
+        "tool_choice": "auto",
+        "stream": False,
+    }
+    async with httpx.AsyncClient(timeout=180) as client:
+        response = await client.post(url, json=payload)
+        response.raise_for_status()
+        return response.json()["choices"][0]["message"]
+
+
+def _ollama_tool_definitions(tools: list[dict]) -> tuple[list[dict], dict[str, dict]]:
+    definitions, mapping = [], {}
+    for index, tool in enumerate(tools):
+        alias = f"mcp_tool_{index}"
+        definitions.append({
+            "type": "function",
+            "function": {
+                "name": alias,
+                "description": (tool.get("description") or tool["name"])[:1000],
+                "parameters": tool.get("inputSchema") or {"type": "object", "properties": {}},
+            },
+        })
+        mapping[alias] = tool
+    return definitions, mapping
+
+
+async def _continue_ollama(messages: list[dict], definitions: list[dict],
+                           mapping: dict[str, dict]) -> dict:
+    for _ in range(8):
+        assistant = await _ollama_completion(messages, definitions)
+        calls = assistant.get("tool_calls") or []
+        if not calls:
+            return {"answer": assistant.get("content") or "The model returned no text.",
+                    "pending_approval": None}
+        messages.append(assistant)
+        call = calls[0]
+        fn = call.get("function", {})
+        tool = mapping.get(fn.get("name"))
+        if tool is None:
+            return {"answer": "The model requested an unknown tool; execution stopped.",
+                    "pending_approval": None}
+        arguments = fn.get("arguments") or {}
+        if isinstance(arguments, str):
+            try:
+                arguments = json.loads(arguments)
+            except json.JSONDecodeError:
+                return {"answer": "The model produced invalid tool arguments; execution stopped.",
+                        "pending_approval": None}
+        call_id = call.get("id", "")
+        if not _is_read_only(tool["name"], tool.get("description", "")):
+            approval_id = str(uuid.uuid4())
+            pending[approval_id] = {
+                "provider": "ollama", "messages": messages,
+                "definitions": definitions, "mapping": mapping,
+                "call_id": call_id, "tool_name": tool["name"],
+                "arguments": arguments,
+            }
+            return {
+                "answer": f"I want to run {tool['name']}. This tool is classified as write or unclassified, so it needs your approval.",
+                "pending_approval": {"id": approval_id, "tool": tool["name"],
+                                    "arguments": arguments},
+            }
+        result = await bridge.call_tool(tool["name"], arguments)
+        messages.append({"role": "tool", "tool_call_id": call_id,
+                         "content": _serialize_result(result)})
+    return {"answer": "Stopped after reaching the 8-step tool-call safety limit. Review the project state before continuing.",
+            "pending_approval": None}
+
+
+async def run_ollama_agent(message: str) -> dict:
+    if not bridge.session:
+        raise RuntimeError("Connect the TIA Portal MCP server first.")
+    tools = await bridge.list_tools()
+    if not tools:
+        raise RuntimeError("The connected MCP server exposes no tools.")
+    definitions, mapping = _ollama_tool_definitions(tools)
+    messages = [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "user", "content": message},
+    ]
+    return await _continue_ollama(messages, definitions, mapping)
+
+
+async def approve_ollama_tool(approval_id: str, state: dict) -> dict:
+    result = await bridge.call_tool(state["tool_name"], state["arguments"])
+    messages = list(state["messages"])
+    messages.append({"role": "tool", "tool_call_id": state["call_id"],
+                     "content": _serialize_result(result)})
+    return await _continue_ollama(messages, state["definitions"], state["mapping"])
+
+
+async def run_agent(message: str) -> dict:
+    provider = settings.llm_provider.lower()
+    if provider == "openai":
+        return await run_openai_agent(message)
+    if provider == "ollama":
+        return await run_ollama_agent(message)
+    raise RuntimeError(f"Unsupported LLM_PROVIDER: {settings.llm_provider}")
+
+
+async def approve_tool(approval_id: str) -> dict:
+    state = pending.get(approval_id)
+    if state is None:
+        raise KeyError("Approval request not found or already used.")
+    if state.get("provider") == "ollama":
+        pending.pop(approval_id, None)
+        return await approve_ollama_tool(approval_id, state)
+    return await approve_openai_tool(approval_id)
+
