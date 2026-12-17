@@ -6,8 +6,8 @@ A local browser-based AI assistant for your existing Siemens TIA Portal MCP serv
 
 - ASP.NET Core web application and browser chat UI.
 - Built-in AI Router with a configurable model registry, task-aware candidate ordering, provider cooldowns and automatic failover.
-- Uses your locally installed Ollama model by default: `qwen3:4b`; it remains the local fallback.
-- Connects to Ollama through its local OpenAI-compatible API at `http://localhost:11434/v1`; no cloud API key is required for local use.
+- Uses cloud-hosted models only through the built-in AI Router. Local Ollama is not used.
+- Connects to configured cloud providers through their OpenAI-compatible APIs; provider API keys are required.
 - Can route to multiple OpenAI-compatible cloud providers when configured, using each provider's own API key setting.
 - The application imposes no daily or per-minute request quota. Provider rate limits are handled with cooldown and fallback to another eligible model.
 - The router does not automatically discover whether an arbitrary endpoint is free. Only add endpoints/models whose free pricing and provider terms you have verified; never set a paid model as an enabled fallback.
@@ -20,8 +20,6 @@ A local browser-based AI assistant for your existing Siemens TIA Portal MCP serv
 ## Requirements
 
 - .NET 10 SDK
-- Ollama installed and running
-- `qwen3:4b` pulled in Ollama
 - Your existing TIA Portal MCP server and its dependencies
 
 ## Windows setup
@@ -51,7 +49,7 @@ dotnet build .\TIA-AI-Assistant.sln
 dotnet run --project .\src\TiaAiAssistant.Web\TiaAiAssistant.Web.csproj
 ```
 
-Open http://127.0.0.1:8765, click **Connect MCP server**, then test with a read-only request such as listing available screens. Keep Ollama running in the background.
+Open http://127.0.0.1:8765, click **Connect MCP server**, then test with a read-only request such as listing available screens. Ensure the configured cloud API key is valid and the provider's free-tier limits allow the request.
 
 ## Safety notes
 
@@ -63,7 +61,7 @@ Open http://127.0.0.1:8765, click **Connect MCP server**, then test with a read-
 
 ## Cloud model pool (Groq free tier)
 
-The application now loads three Groq-hosted model entries automatically when no custom `AI_ROUTER:Models` list is supplied. The local Ollama model remains the final fallback:
+The application now loads three Groq-hosted model entries automatically when no custom `AI_ROUTER:Models` list is supplied. The router uses only configured cloud models:
 
 - `qwen/qwen3.8-27b`
 - `openai/gpt-oss-120b`
@@ -77,7 +75,7 @@ To enable the cloud pool:
 2. Open `src\\TiaAiAssistant.Web\\appsettings.Local.json` (not the `.example.json` file).
 3. Add `GROQ_API_KEY` with your key. Do not commit this file or share the key. The key must be a top-level setting, not inside `AI_ROUTER`.
 4. Copy the `AI_ROUTER:Models` array from `appsettings.Local.example.json` into your local file, replacing the old array. Keep your existing `TIA_MCP_PROJECT` path.
-5. Restart the app. The router tries the Groq models by priority and falls back to local Ollama when the cloud models are unavailable.
+5. Restart the app. The router tries the configured Groq models by priority. If every cloud model is unavailable or rate-limited, the request fails with provider diagnostics; it does not fall back to a local model.
 
 Example secret setting:
 
@@ -85,7 +83,7 @@ Example secret setting:
 "GROQ_API_KEY": "your-real-key-here"
 ```
 
-The application never switches to a different provider or model outside the configured allowlist. Groq model pricing and free-tier quotas can change; the `IsFree` flag is only your local allowlist and is not live billing verification. Check the provider's current pricing and Developer Plan limits before use. Do not add credits or enable paid billing if you require zero-cost usage. Additional providers can be added to `AI_ROUTER:Models` when their OpenAI-compatible endpoint, tool-calling support and free access have been verified.
+The application never switches to a different provider or model outside the configured cloud allowlist. Local Ollama entries in older local configuration files are ignored. Groq model pricing and free-tier quotas can change; the `IsFree` flag is only your local allowlist and is not live billing verification. Check the provider's current pricing and Developer Plan limits before use. Do not add credits or enable paid billing if you require zero-cost usage. Additional providers can be added to `AI_ROUTER:Models` when their OpenAI-compatible endpoint, tool-calling support and free access have been verified.
 
 ## Legacy scaffold
 
