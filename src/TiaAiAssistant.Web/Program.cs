@@ -7,7 +7,8 @@ using ModelContextProtocol.Protocol;
 var builder = WebApplication.CreateBuilder(args);
 builder.Configuration.AddJsonFile("appsettings.Local.json", optional: true, reloadOnChange: true);
 builder.Services.AddSingleton<McpService>();
-builder.Services.AddHttpClient<AiAgent>();
+builder.Services.AddHttpClient();
+builder.Services.AddSingleton<AiAgent>();
 var app = builder.Build();
 
 app.UseDefaultFiles();
