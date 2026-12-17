@@ -7,7 +7,7 @@ from .providers import provider_status
 from .mcp_bridge import bridge
 from .agent import run_agent, approve_tool
 
-app = FastAPI(title="TIA AI Assistant", version="0.2.0")
+app = FastAPI(title="TIA AI Assistant", version="0.3.0")
 ui_path = Path(__file__).parent / "static" / "index.html"
 
 class ChatRequest(BaseModel):
