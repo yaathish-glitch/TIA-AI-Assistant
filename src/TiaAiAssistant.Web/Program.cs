@@ -489,26 +489,38 @@ sealed class AiAgent(IHttpClientFactory factory, McpService mcp, IConfiguration 
         var actionRequest = IsActionRequestText(request) || requestedCategories.Contains("project") || broadInspection;
         if (!actionRequest && requestedCategories.Count == 0) return new();
 
+        var wantsWrite = ContainsAny(request, "create","add","make","insert","edit","update","modify","delete","remove","configure","set","draw");
+        var wantsRead = ContainsAny(request, "inspect","read","list","show","details","overview","count","number");
+        var hmiIntent = requestedCategories.Contains("hmi");
+
         var ranked = registry.Select(cap => {
             var score = 0;
+            var name = cap.Tool.Name.ToLowerInvariant();
+            var isWriteTool = ContainsAny(name, "write","create","add","update","modify","delete","remove","set","configure","execute","apply","commit");
+            var isReadTool = ContainsAny(name, "read","list","get","inspect","search","find","query","status","describe");
             if (requestedCategories.Contains(cap.Category)) score += 10;
             foreach (var pair in categoryTerms)
                 if (requestedCategories.Contains(pair.Key) &&
                     pair.Value.Any(term => cap.SearchText.Contains(term, StringComparison.OrdinalIgnoreCase)))
                     score += 2;
-            if (broadInspection && ContainsAny(cap.SearchText, "get_","list_","read_","inspect","status","describe","query","fetch"))
-                score += 8;
-            if (IsReadOnly(cap.Tool) && ContainsAny(request, "inspect","read","list","show","details","overview"))
-                score += 3;
+            if (broadInspection && isReadTool) score += 8;
+            if (wantsRead && isReadTool) score += 5;
+            if (wantsWrite && isWriteTool) score += 18;
+            // For HMI creation/edit requests, deliberately retain the HMI write tools
+            // ahead of unrelated network/project reads. The model needs the actual write
+            // schema to construct a valid preview/execute call.
+            if (hmiIntent && wantsWrite && cap.Category == "hmi" && isWriteTool) score += 30;
+            if (hmiIntent && wantsRead && cap.Category == "hmi" && isReadTool) score += 12;
             return (cap,score);
         }).Where(x => x.score > 0)
           .OrderByDescending(x => x.score)
           .ThenBy(x => x.cap.Index)
           .ToList();
 
-        var configuredMax = config.GetValue<int?>("AI_ROUTER:MaxToolsPerRequest") ?? 3;
+        var configuredMax = config.GetValue<int?>("AI_ROUTER:MaxToolsPerRequest") ?? 8;
         var maxTools = Math.Clamp(configuredMax, 1, mcp.Tools.Count);
-        // Broad inspection can use a larger set, bounded by configuration and actual discovery.
+        // Keep all highly relevant HMI write tools available for graphic actions;
+        // the configured cap is a ceiling, not a reason to prefer unrelated tools.
         return ranked.Take(maxTools).Select(x => (x.cap.Tool,x.cap.Index)).ToList();
     }
 
