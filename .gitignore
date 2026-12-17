@@ -7,3 +7,11 @@ __pycache__/
 .pytest_cache/
 node_modules/
 dist/
+
+# .NET build outputs and private local settings
+**/bin/
+**/obj/
+.vs/
+*.user
+*.suo
+appsettings.Local.json
