@@ -223,7 +223,7 @@ sealed class AiAgent(IHttpClientFactory factory, McpService mcp, IConfiguration 
             new JsonObject { ["role"]="system", ["content"]=Instructions }));
         lock (history) {
             // Bound retained context to limit token growth while preserving recent exchanges.
-            while (history.Count > 9) history.RemoveAt(1);
+            while (history.Count > 7) history.RemoveAt(1);
             var content = new JsonArray(new JsonObject { ["type"]="text", ["text"]=message });
             if (!string.IsNullOrWhiteSpace(imageDataUrl)) content.Add(new JsonObject {
                 ["type"]="image_url", ["image_url"]=new JsonObject { ["url"]=imageDataUrl }
@@ -260,7 +260,9 @@ sealed class AiAgent(IHttpClientFactory factory, McpService mcp, IConfiguration 
         // capabilities (including writes), which must not turn a status/read tool into a write.
         var name = tool.Name.ToLowerInvariant();
         string[] readPrefixes = ["get_","list_","read_","find_","search_","inspect_","query_","describe_","show_","fetch_","check_"];
-        if (readPrefixes.Any(name.StartsWith)) return true;
+        if (readPrefixes.Any(name.StartsWith) ||
+            new[] { "_read", "_list", "_get", "_status", "_inspect", "_query", "_describe", "_fetch" }.Any(name.EndsWith))
+            return true;
         string[] writePrefixes = ["create_","add_","delete_","remove_","update_","write_","set_","assign_","configure_","modify_","rename_","move_","import_","download_","compile_","start_","stop_","reset_","change_","save_","build_","bind_","open_","connect_","attach_","activate_","close_"];
         if (writePrefixes.Any(name.StartsWith)) return false;
         var text = (name + " " + tool.Description).ToLowerInvariant();
@@ -505,7 +507,7 @@ sealed class AiAgent(IHttpClientFactory factory, McpService mcp, IConfiguration 
 
     private static string ResultText(CallToolResult result) {
         var text = JsonSerializer.Serialize(result);
-        const int maxChars = 7000;
+        const int maxChars = 3500;
         return text.Length <= maxChars ? text : text[..maxChars] + " … [tool output truncated by TIA AI Assistant to control model context size]";
     }
     private sealed record PendingAction(string Provider, string ToolName, JsonObject Arguments, string CallId, string? ResponseId, JsonArray? Messages);
