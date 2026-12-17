@@ -108,7 +108,8 @@ sealed class ModelRouter(IConfiguration config) {
             .ThenBy(m => m.Priority).ToList();
     }
     public bool IsFallbackStatus(System.Net.HttpStatusCode status) => status == System.Net.HttpStatusCode.TooManyRequests ||
-        (int)status >= 500 || status == System.Net.HttpStatusCode.RequestTimeout || status == System.Net.HttpStatusCode.Unauthorized ||
+        status == System.Net.HttpStatusCode.RequestEntityTooLarge || (int)status >= 500 ||
+        status == System.Net.HttpStatusCode.RequestTimeout || status == System.Net.HttpStatusCode.Unauthorized ||
         status == System.Net.HttpStatusCode.Forbidden || status == System.Net.HttpStatusCode.ServiceUnavailable;
     public void MarkUnavailable(string id, System.Net.HttpStatusCode? status) {
         var seconds = status == System.Net.HttpStatusCode.TooManyRequests ? 300 : 60;
@@ -285,10 +286,16 @@ sealed class AiAgent(IHttpClientFactory factory, McpService mcp, IConfiguration 
         Exception? lastError = null;
         foreach (var model in candidates) {
             try {
+                // Only expose a small, relevant subset of MCP tools on each turn.
+                // Sending every discovered schema can exceed free-tier model input limits.
+                var selectedTools = SelectRelevantTools(messages);
                 var tools = new JsonArray();
-                foreach (var (tool, i) in mcp.Tools.Select((t,i)=>(t,i))) tools.Add(new JsonObject {
-                    ["type"]="function", ["function"]=new JsonObject { ["name"]="mcp_tool_"+i, ["description"]=tool.Description,
-                        ["parameters"]=JsonNode.Parse(tool.JsonSchema.GetRawText()) }
+                foreach (var (tool, i) in selectedTools) tools.Add(new JsonObject {
+                    ["type"]="function", ["function"]=new JsonObject {
+                        ["name"]="mcp_tool_"+i,
+                        ["description"]=CompactDescription(tool.Description),
+                        ["parameters"]=CompactSchema(JsonNode.Parse(tool.JsonSchema.GetRawText()))
+                    }
                 });
                 var body = new JsonObject { ["model"]=model.Model, ["messages"]=messages.DeepClone(), ["tools"]=tools, ["tool_choice"]="auto", ["stream"]=false };
                 var client = factory.CreateClient("LLM");
@@ -330,6 +337,46 @@ sealed class AiAgent(IHttpClientFactory factory, McpService mcp, IConfiguration 
         }
         throw new InvalidOperationException("All eligible AI models failed or reached provider limits. No additional request quota is imposed by this application. " +
             (lastError?.Message ?? "No model responded.") + " Check provider status or use the local Ollama model.");
+    }
+
+    private List<(McpClientTool tool, int index)> SelectRelevantTools(JsonArray messages) {
+        var text = string.Join(" ", messages.Select(m => m?["content"]?.ToJsonString() ?? "")).ToLowerInvariant();
+        var actionWords = new[] { "create","add","delete","remove","update","write","set","assign","configure","modify","rename","move","read","get","list","show","find","search","inspect","connect","bind","screen","tag","button","io field","hmi","plc","project","compile","build" };
+        var intent = actionWords.Where(w => text.Contains(w, StringComparison.OrdinalIgnoreCase)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (intent.Count == 0) return new List<(McpClientTool,int)>();
+        var ranked = mcp.Tools.Select((tool,index) => {
+            var haystack = (tool.Name + " " + tool.Description).ToLowerInvariant();
+            var score = intent.Count(w => haystack.Contains(w, StringComparison.OrdinalIgnoreCase));
+            return (tool,index,score);
+        }).Where(x => x.score > 0).OrderByDescending(x => x.score).ThenBy(x => x.index).Take(5)
+          .Select(x => (x.tool,x.index)).ToList();
+        // If the request is clearly about TIA/MCP but wording does not match metadata, expose a small fallback set.
+        if (ranked.Count == 0 && (text.Contains("tia") || text.Contains("portal") || text.Contains("mcp") || text.Contains("wincc")))
+            return mcp.Tools.Select((tool,index)=>(tool,index)).Take(3).ToList();
+        return ranked;
+    }
+
+    private static string CompactDescription(string? description) {
+        if (string.IsNullOrWhiteSpace(description)) return "TIA Portal MCP operation.";
+        var value = description.Trim();
+        return value.Length <= 350 ? value : value[..350];
+    }
+
+    private static JsonNode? CompactSchema(JsonNode? node) {
+        if (node is JsonObject obj) {
+            var compact = new JsonObject();
+            foreach (var pair in obj) {
+                if (pair.Key is "title" or "examples" or "default" or "$comment") continue;
+                compact[pair.Key] = CompactSchema(pair.Value?.DeepClone());
+            }
+            return compact;
+        }
+        if (node is JsonArray array) {
+            var compact = new JsonArray();
+            foreach (var item in array) compact.Add(CompactSchema(item?.DeepClone()));
+            return compact;
+        }
+        return node?.DeepClone();
     }
 
     private object QueueApproval(string provider, string tool, JsonObject args, string callId, string? responseId, JsonArray? messages) {
