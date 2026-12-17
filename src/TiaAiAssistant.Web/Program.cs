@@ -32,6 +32,7 @@ app.MapGet("/api/router/models", (ModelRouter router) => Results.Ok(new {
     enabled = router.Enabled,
     models = router.Models.Select(m => new { m.Id, m.Provider, m.Model, m.Enabled, configured = m.Provider.Equals("ollama", StringComparison.OrdinalIgnoreCase) || !string.IsNullOrWhiteSpace(m.ApiKey), m.Priority, m.SupportsTools, m.SupportsVision, m.IsFree })
 }));
+app.MapGet("/api/router/health", (ModelRouter router) => Results.Ok(router.Health));
 
 app.MapPost("/api/mcp/connect", async (McpService mcp, IConfiguration config, CancellationToken ct) => {
     try {
@@ -107,16 +108,27 @@ sealed class ModelRouter(IConfiguration config) {
             .OrderBy(m => m.TaskTypes.Count == 0 || m.TaskTypes.Contains(task, StringComparer.OrdinalIgnoreCase) ? 0 : 1)
             .ThenBy(m => m.Priority).ToList();
     }
-    public bool IsFallbackStatus(System.Net.HttpStatusCode status) => status == System.Net.HttpStatusCode.TooManyRequests ||
-        status == System.Net.HttpStatusCode.RequestEntityTooLarge || (int)status >= 500 ||
-        status == System.Net.HttpStatusCode.RequestTimeout || status == System.Net.HttpStatusCode.Unauthorized ||
-        status == System.Net.HttpStatusCode.Forbidden || status == System.Net.HttpStatusCode.ServiceUnavailable;
-    public void MarkUnavailable(string id, System.Net.HttpStatusCode? status) {
-        var seconds = status == System.Net.HttpStatusCode.TooManyRequests ? 300 : 60;
+    public bool IsFallbackStatus(System.Net.HttpStatusCode status) =>
+        status == System.Net.HttpStatusCode.TooManyRequests ||
+        status == System.Net.HttpStatusCode.RequestEntityTooLarge ||
+        (int)status >= 500 ||
+        status == System.Net.HttpStatusCode.RequestTimeout ||
+        status == System.Net.HttpStatusCode.Unauthorized ||
+        status == System.Net.HttpStatusCode.Forbidden;
+    public void MarkUnavailable(string id, System.Net.HttpStatusCode? status, string? detail = null) {
+        // Rate limits get a longer cooldown. Transient connectivity and server errors get a short one.
+        var seconds = status == System.Net.HttpStatusCode.TooManyRequests ? 300 : 30;
         _cooldowns[id] = DateTimeOffset.UtcNow.AddSeconds(seconds);
-        _health[id] = status?.ToString() ?? "Connection/timeout failure";
+        _health[id] = (status?.ToString() ?? "Connection failure") + (string.IsNullOrWhiteSpace(detail) ? "" : ": " + detail);
     }
     public void MarkHealthy(string id) { _cooldowns.TryRemove(id, out _); _health[id] = "Available"; }
+    public object Health => Models.Select(m => new {
+        m.Id, m.Provider, m.Model,
+        configured = m.Provider.Equals("ollama", StringComparison.OrdinalIgnoreCase) || !string.IsNullOrWhiteSpace(m.ApiKey),
+        status = _health.TryGetValue(m.Id, out var state) ? state : "Not tested",
+        coolingDown = _cooldowns.TryGetValue(m.Id, out var until) && until > DateTimeOffset.UtcNow,
+        retryInSeconds = _cooldowns.TryGetValue(m.Id, out var retry) && retry > DateTimeOffset.UtcNow ? (int)(retry - DateTimeOffset.UtcNow).TotalSeconds : 0
+    }).ToList();
 }
 sealed class RouterModel {
     public string Id { get; set; } = "";
@@ -303,7 +315,7 @@ sealed class AiAgent(IHttpClientFactory factory, McpService mcp, IConfiguration 
     private async Task<object> CompatibleTurnAsync(JsonArray messages, CancellationToken ct, int depth = 0) {
         if (depth >= 8) return new { answer = "Stopped after the 8-step tool-call safety limit.", pending_approval = (object?)null };
         var candidates = router.GetCandidates(messages, !string.IsNullOrWhiteSpace(messages.ToJsonString()) && messages.ToJsonString().Contains("\"image_url\"", StringComparison.OrdinalIgnoreCase));
-        if (candidates.Count == 0) throw new InvalidOperationException("No enabled model is configured for this request. Check AI_ROUTER:Models and provider API keys.");
+        if (candidates.Count == 0) throw new InvalidOperationException("No AI model is currently eligible. Models may be cooling down after earlier provider errors, or may be missing credentials. Check /api/router/health for each model's error and retry time.");
 
         Exception? lastError = null;
         foreach (var model in candidates) {
@@ -331,7 +343,7 @@ sealed class AiAgent(IHttpClientFactory factory, McpService mcp, IConfiguration 
                 var responseText = await response.Content.ReadAsStringAsync(ct);
                 if (!response.IsSuccessStatusCode) {
                     var detail = "HTTP " + (int)response.StatusCode + ": " + responseText;
-                    if (router.IsFallbackStatus(response.StatusCode)) { router.MarkUnavailable(model.Id, response.StatusCode); lastError = new InvalidOperationException(model.Id + " unavailable: " + detail); continue; }
+                    if (router.IsFallbackStatus(response.StatusCode)) { router.MarkUnavailable(model.Id, response.StatusCode, responseText); lastError = new InvalidOperationException(model.Id + " unavailable: " + detail); continue; }
                     throw new InvalidOperationException(model.Id + " request failed: " + detail);
                 }
                 var json = JsonNode.Parse(responseText)?.AsObject() ?? new JsonObject();
@@ -363,11 +375,16 @@ sealed class AiAgent(IHttpClientFactory factory, McpService mcp, IConfiguration 
                 }
                 return await CompatibleTurnAsync(messages, ct, depth + 1);
             } catch (OperationCanceledException) when (!ct.IsCancellationRequested) {
-                router.MarkUnavailable(model.Id, null);
+                router.MarkUnavailable(model.Id, null, "HTTP request timeout");
                 lastError = new TimeoutException(model.Id + " timed out.");
             } catch (HttpRequestException ex) {
-                router.MarkUnavailable(model.Id, null);
-                lastError = ex;
+                var detail = ex.InnerException is null ? ex.Message : ex.Message + " | " + ex.InnerException.Message;
+                router.MarkUnavailable(model.Id, null, detail);
+                lastError = new HttpRequestException(model.Id + " transport failure: " + detail, ex);
+            } catch (Exception ex) {
+                // Keep trying the next configured model, but preserve the concrete failure for diagnostics.
+                router.MarkUnavailable(model.Id, null, ex.Message);
+                lastError = new InvalidOperationException(model.Id + " failed: " + ex.Message, ex);
             }
         }
         throw new InvalidOperationException("All eligible AI models failed or reached provider limits. No additional request quota is imposed by this application. " +
