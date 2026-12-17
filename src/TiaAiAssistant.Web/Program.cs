@@ -7,7 +7,12 @@ using ModelContextProtocol.Protocol;
 var builder = WebApplication.CreateBuilder(args);
 builder.Configuration.AddJsonFile("appsettings.Local.json", optional: true, reloadOnChange: true);
 builder.Services.AddSingleton<McpService>();
-builder.Services.AddHttpClient();
+// Local models can take longer than the default HttpClient timeout (100 seconds),
+ // especially when Ollama is reasoning over a large MCP tool schema.
+var llmTimeoutSeconds = builder.Configuration.GetValue<int?>("LLM_HTTP_TIMEOUT_SECONDS") ?? 600;
+builder.Services.AddHttpClient(client => {
+    client.Timeout = TimeSpan.FromSeconds(Math.Clamp(llmTimeoutSeconds, 30, 1800));
+});
 builder.Services.AddSingleton<AiAgent>();
 var app = builder.Build();
 
