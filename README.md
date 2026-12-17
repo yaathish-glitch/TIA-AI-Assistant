@@ -61,9 +61,31 @@ Open http://127.0.0.1:8765, click **Connect MCP server**, then test with a read-
 - Approval is required for tools classified as write or unclassified. Reject any action whose tool name or arguments are unexpected.
 - Never use this assistant for safety functions, emergency stops, interlocks, or unattended machine control.
 
-## Optional cloud providers
+## Cloud model pool (Groq free tier)
 
-The code retains optional Groq and OpenAI provider support, but the default configuration is local Ollama. Cloud providers are not contacted when `LLM_PROVIDER=ollama`.
+The example configuration now registers three Groq-hosted models ahead of the local Ollama fallback:
+
+- `qwen/qwen3.8-27b`
+- `openai/gpt-oss-120b`
+- `openai/gpt-oss-20b`
+
+Groq documents tool calling for these models and provides an OpenAI-compatible API. Its free Developer access has provider-defined request/token limits; the application adds no separate request quota. Check the current limits for your Groq organization in its console. See Groq's official [rate-limit documentation](https://console.groq.com/docs/rate-limits) and [tool-use support](https://console.groq.com/docs/tool-use/overview).
+
+To enable the cloud pool:
+
+1. Create a free GroqCloud account and generate an API key.
+2. Open `src\\TiaAiAssistant.Web\\appsettings.Local.json` (not the `.example.json` file).
+3. Add `GROQ_API_KEY` with your key. Do not commit this file or share the key.
+4. Copy the `AI_ROUTER:Models` array from `appsettings.Local.example.json` into your local file, replacing the old array. Keep your existing `TIA_MCP_PROJECT` path.
+5. Restart the app. The router tries the Groq models by priority and falls back to local Ollama when the cloud models are unavailable.
+
+Example secret setting:
+
+```json
+"GROQ_API_KEY": "your-real-key-here"
+```
+
+The application never switches to paid models automatically. The `IsFree` flag is an explicit configuration allowlist, not live billing verification; only enable models after verifying the provider's current free-tier terms. Additional providers can be added to `AI_ROUTER:Models` when their OpenAI-compatible endpoint, tool-calling support and free access have been verified.
 
 ## Legacy scaffold
 
