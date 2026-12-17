@@ -5,8 +5,12 @@ A local browser-based AI assistant for your existing Siemens TIA Portal MCP serv
 ## Current implementation
 
 - ASP.NET Core web application and browser chat UI.
-- Uses your locally installed Ollama model by default: `qwen3:4b`.
-- Connects to Ollama through its local OpenAI-compatible API at `http://localhost:11434/v1`; no cloud API key is required.
+- Built-in AI Router with a configurable model registry, task-aware candidate ordering, provider cooldowns and automatic failover.
+- Uses your locally installed Ollama model by default: `qwen3:4b`; it remains the local fallback.
+- Connects to Ollama through its local OpenAI-compatible API at `http://localhost:11434/v1`; no cloud API key is required for local use.
+- Can route to multiple OpenAI-compatible cloud providers when configured, using each provider's own API key setting.
+- The application imposes no daily or per-minute request quota. Provider rate limits are handled with cooldown and fallback to another eligible model.
+- The router does not automatically discover whether an arbitrary endpoint is free. Only add endpoints/models whose free pricing and provider terms you have verified; never set a paid model as an enabled fallback.
 - Official MCP C# SDK launches your existing .NET TIA MCP server over STDIO.
 - Discovers MCP tools and exposes their JSON schemas to the local model for tool calling.
 - Image attachments in chat (PNG, JPEG, WebP and GIF; up to 8 MB). Image understanding requires a vision-capable Ollama model; `qwen3:4b` is text-only.
@@ -37,7 +41,7 @@ Edit `appsettings.Local.json` and set `TIA_MCP_PROJECT` to the actual full path 
 - `OLLAMA_BASE_URL`: `http://localhost:11434/v1`
 - `OLLAMA_MODEL`: `qwen3:4b`
 
-No API key is needed for local Ollama. The local settings file is git-ignored.
+No API key is needed for local Ollama. The local settings file is git-ignored. `AI_ROUTER:Models` is the model registry. Add cloud model entries there with an OpenAI-compatible `BaseUrl`, exact model ID, `ApiKeySetting` (the configuration/environment-variable name containing its key), capability flags and priority. Set `Enabled` only after verifying the provider's current free-tier terms and exact model pricing. The app does not impose request quotas; provider limits still apply.
 
 Restore, build and run:
 
