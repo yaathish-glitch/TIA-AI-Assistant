@@ -454,7 +454,12 @@ sealed class AiAgent(IHttpClientFactory factory, McpService mcp, IConfiguration 
                     continue;
                 compact[pair.Key] = CompactSchema(pair.Value?.DeepClone());
             }
-            if (compact["type"]?.GetValue<string>() == "object" && compact["properties"] is null)
+            // JSON Schema permits "type" to be either a string or an array of strings.
+            // Never call GetValue<string>() on a non-JsonValue node (e.g. ["string","null"]).
+            var isObjectType = compact["type"] is JsonValue typeValue &&
+                typeValue.TryGetValue<string>(out var typeName) &&
+                string.Equals(typeName, "object", StringComparison.OrdinalIgnoreCase);
+            if (isObjectType && compact["properties"] is null)
                 compact["properties"] = new JsonObject();
             return compact;
         }
