@@ -9,7 +9,7 @@ A local AI chat interface for your Siemens TIA Portal MCP server.
 - OpenAI Responses API function calling: the model can select tools using their MCP schemas.
 - Read-only tools are eligible for automatic execution using conservative name/description heuristics.
 - Write or unclassified tools pause for explicit approval in the UI.
-- Ollama provider is available for text chat; local-model MCP tool calling is not implemented yet.
+- Ollama-compatible local models can call discovered MCP tools through the OpenAI-compatible chat-completions endpoint (the selected model must support tool calling).
 - Binds to localhost by default.
 
 ## Windows setup
@@ -38,7 +38,7 @@ Open http://127.0.0.1:8765, connect the MCP server, then ask a read-only questio
 
 **OpenAI cloud:** `LLM_PROVIDER=openai`, `OPENAI_API_KEY`, and `OPENAI_MODEL`. API usage is billed separately from ChatGPT subscriptions.
 
-**Ollama local:** `LLM_PROVIDER=ollama`, `OLLAMA_BASE_URL`, and `OLLAMA_MODEL`. In this milestone Ollama supports ordinary chat only; MCP tool calling will be added in a later milestone.
+**Ollama local:** `LLM_PROVIDER=ollama`, `OLLAMA_BASE_URL`, and `OLLAMA_MODEL`. The app sends MCP tool schemas to Ollama's OpenAI-compatible endpoint. Use a model that supports tool calling; model behavior and schema adherence vary. Ollama runs locally, but model inference may be slower on machines with limited VRAM.
 
 ## Safety
 
