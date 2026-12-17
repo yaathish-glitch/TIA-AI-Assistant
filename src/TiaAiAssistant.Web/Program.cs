@@ -77,7 +77,7 @@ sealed class ModelRouter(IConfiguration config) {
     public List<RouterModel> Models {
         get {
             var list = config.GetSection("AI_ROUTER:Models").Get<List<RouterModel>>() ?? new();
-            if (list.Count == 0) list.Add(new RouterModel { Id="ollama-qwen3", Provider="ollama", BaseUrl=config["OLLAMA_BASE_URL"] ?? "http://localhost:11434/v1", Model=config["OLLAMA_MODEL"] ?? "qwen3:4b", ApiKeySetting="", Enabled=true, Priority=100, SupportsTools=true, SupportsVision=false, FreeOnly=true });
+            if (list.Count == 0) list.Add(new RouterModel { Id="ollama-qwen3", Provider="ollama", BaseUrl=config["OLLAMA_BASE_URL"] ?? "http://localhost:11434/v1", Model=config["OLLAMA_MODEL"] ?? "qwen3:4b", ApiKeySetting="", Enabled=true, Priority=100, SupportsTools=true, SupportsVision=false, IsFree=true });
             foreach (var m in list) {
                 if (string.IsNullOrWhiteSpace(m.BaseUrl)) m.BaseUrl = "http://localhost:11434/v1";
                 if (!string.IsNullOrWhiteSpace(m.ApiKeySetting)) m.ApiKey = config[m.ApiKeySetting];
@@ -92,8 +92,11 @@ sealed class ModelRouter(IConfiguration config) {
         var task = taskText.Contains("ladder") || taskText.Contains("plc") || taskText.Contains("tia portal") || taskText.Contains("wincc") ? "automation"
             : taskText.Contains("code") || taskText.Contains("debug") || taskText.Contains("script") ? "coding"
             : hasImage ? "vision" : "general";
+        var freeOnly = config.GetValue<bool?>("AI_ROUTER:FreeModelsOnly") ?? true;
+        var routerEnabled = Enabled;
         return Models.Where(m => m.Enabled && m.SupportsTools && (!hasImage || m.SupportsVision) &&
-                (!m.FreeOnly || m.FreeOnly) &&
+                (!freeOnly || m.IsFree) &&
+                (routerEnabled || m.Provider.Equals("ollama", StringComparison.OrdinalIgnoreCase)) &&
                 (!_cooldowns.TryGetValue(m.Id, out var until) || until <= DateTimeOffset.UtcNow))
             .OrderBy(m => m.TaskTypes.Count == 0 || m.TaskTypes.Contains(task, StringComparer.OrdinalIgnoreCase) ? 0 : 1)
             .ThenBy(m => m.Priority).ToList();
@@ -119,7 +122,7 @@ sealed class RouterModel {
     public int Priority { get; set; } = 100;
     public bool SupportsTools { get; set; }
     public bool SupportsVision { get; set; }
-    public bool FreeOnly { get; set; } = true;
+    public bool IsFree { get; set; }
     public List<string> TaskTypes { get; set; } = new();
 }
 
