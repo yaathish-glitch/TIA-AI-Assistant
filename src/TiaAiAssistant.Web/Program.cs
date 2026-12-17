@@ -15,7 +15,7 @@ app.UseDefaultFiles();
 app.UseStaticFiles();
 
 app.MapGet("/api/status", (McpService mcp, IConfiguration config) => Results.Ok(new {
-    provider = config["LLM_PROVIDER"] ?? "openai",
+    provider = config["LLM_PROVIDER"] ?? "ollama",
     model = (config["LLM_PROVIDER"] ?? "openai").ToLowerInvariant() switch {
         "ollama" => config["OLLAMA_MODEL"] ?? "qwen3:4b",
         "groq" => config["GROQ_MODEL"] ?? "qwen/qwen3.8-27b",
@@ -157,7 +157,7 @@ sealed class AiAgent(IHttpClientFactory factory, McpService mcp, IConfiguration 
         return await OpenAiTurnAsync(null, null, pending.ResponseId, new JsonArray(output), ct);
     }
 
-    private string Provider => config["LLM_PROVIDER"] ?? "openai";
+    private string Provider => config["LLM_PROVIDER"] ?? "ollama";
     private bool ReadOnly(McpClientTool tool) {
         var text = (tool.Name + " " + tool.Description).ToLowerInvariant();
         string[] writes = ["create","add","delete","remove","update","write","set_","assign","configure","modify","rename","move","import","download","compile","start","stop","reset","change","save","build"];
