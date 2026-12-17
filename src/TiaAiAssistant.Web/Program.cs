@@ -30,7 +30,7 @@ app.MapGet("/api/status", (McpService mcp, IConfiguration config, ModelRouter ro
 }));
 app.MapGet("/api/router/models", (ModelRouter router) => Results.Ok(new {
     enabled = router.Enabled,
-    models = router.Models.Select(m => new { m.Id, m.Provider, m.Model, m.Enabled, m.Priority, m.SupportsTools, m.SupportsVision, m.IsFree })
+    models = router.Models.Select(m => new { m.Id, m.Provider, m.Model, m.Enabled, configured = m.Provider.Equals("ollama", StringComparison.OrdinalIgnoreCase) || !string.IsNullOrWhiteSpace(m.ApiKey), m.Priority, m.SupportsTools, m.SupportsVision, m.IsFree })
 }));
 
 app.MapPost("/api/mcp/connect", async (McpService mcp, IConfiguration config, CancellationToken ct) => {
@@ -76,8 +76,13 @@ sealed class ModelRouter(IConfiguration config) {
     public bool Enabled => config.GetValue<bool?>("AI_ROUTER:Enabled") ?? true;
     public List<RouterModel> Models {
         get {
-            var list = config.GetSection("AI_ROUTER:Models").Get<List<RouterModel>>() ?? new();
-            if (list.Count == 0) list.Add(new RouterModel { Id="ollama-qwen3", Provider="ollama", BaseUrl=config["OLLAMA_BASE_URL"] ?? "http://localhost:11434/v1", Model=config["OLLAMA_MODEL"] ?? "qwen3:4b", ApiKeySetting="", Enabled=true, Priority=100, SupportsTools=true, SupportsVision=false, IsFree=true });
+            var configured = config.GetSection("AI_ROUTER:Models").Get<List<RouterModel>>();
+            var list = configured is { Count: > 0 } ? configured : new List<RouterModel> {
+                new RouterModel { Id="groq-qwen3.8-27b", Provider="groq", BaseUrl="https://api.groq.com/openai/v1", Model="qwen/qwen3.8-27b", ApiKeySetting="GROQ_API_KEY", Enabled=true, Priority=10, SupportsTools=true, SupportsVision=false, IsFree=true, TaskTypes=["automation","general","coding"] },
+                new RouterModel { Id="groq-gpt-oss-120b", Provider="groq", BaseUrl="https://api.groq.com/openai/v1", Model="openai/gpt-oss-120b", ApiKeySetting="GROQ_API_KEY", Enabled=true, Priority=20, SupportsTools=true, SupportsVision=false, IsFree=true, TaskTypes=["reasoning","automation","general","coding"] },
+                new RouterModel { Id="groq-gpt-oss-20b", Provider="groq", BaseUrl="https://api.groq.com/openai/v1", Model="openai/gpt-oss-20b", ApiKeySetting="GROQ_API_KEY", Enabled=true, Priority=30, SupportsTools=true, SupportsVision=false, IsFree=true, TaskTypes=["general","automation","coding"] },
+                new RouterModel { Id="ollama-qwen3", Provider="ollama", BaseUrl=config["OLLAMA_BASE_URL"] ?? "http://localhost:11434/v1", Model=config["OLLAMA_MODEL"] ?? "qwen3:4b", ApiKeySetting="", Enabled=true, Priority=100, SupportsTools=true, SupportsVision=false, IsFree=true, TaskTypes=["general","automation","coding"] }
+            };
             foreach (var m in list) {
                 if (string.IsNullOrWhiteSpace(m.BaseUrl)) m.BaseUrl = "http://localhost:11434/v1";
                 if (!string.IsNullOrWhiteSpace(m.ApiKeySetting)) m.ApiKey = config[m.ApiKeySetting];
@@ -85,7 +90,8 @@ sealed class ModelRouter(IConfiguration config) {
             return list;
         }
     }
-    public string PrimaryModel => Models.Where(m=>m.Enabled).OrderBy(m=>m.Priority).Select(m=>m.Id+" ("+m.Model+")").FirstOrDefault() ?? "No models configured";
+    public string PrimaryModel => Models.Where(m=>m.Enabled && (m.Provider.Equals("ollama", StringComparison.OrdinalIgnoreCase) || !string.IsNullOrWhiteSpace(m.ApiKey)))
+        .OrderBy(m=>m.Priority).Select(m=>m.Id+" ("+m.Model+")").FirstOrDefault() ?? "Add GROQ_API_KEY to enable cloud models";
     public string ActiveSummary => Enabled ? "Built-in AI Router" : "AI Router disabled";
     public List<RouterModel> GetCandidates(JsonArray messages, bool hasImage) {
         var taskText = messages.ToJsonString().ToLowerInvariant();
@@ -94,7 +100,7 @@ sealed class ModelRouter(IConfiguration config) {
             : hasImage ? "vision" : "general";
         var freeOnly = config.GetValue<bool?>("AI_ROUTER:FreeModelsOnly") ?? true;
         var routerEnabled = Enabled;
-        return Models.Where(m => m.Enabled && m.SupportsTools && (!hasImage || m.SupportsVision) &&
+        return Models.Where(m => m.Enabled && m.SupportsTools && (m.Provider.Equals("ollama", StringComparison.OrdinalIgnoreCase) || !string.IsNullOrWhiteSpace(m.ApiKey)) && (!hasImage || m.SupportsVision) &&
                 (!freeOnly || m.IsFree) &&
                 (routerEnabled || m.Provider.Equals("ollama", StringComparison.OrdinalIgnoreCase)) &&
                 (!_cooldowns.TryGetValue(m.Id, out var until) || until <= DateTimeOffset.UtcNow))
